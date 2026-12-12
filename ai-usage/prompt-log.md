@@ -62,3 +62,28 @@ The AI asked which threading/queue model the requirements doc should describe. T
 
 **AI response:** checked the files for personal data, then committed in four logical commits: `.gitignore`, the original roadmap, the requirements doc, and the AI-usage records. Nothing was pushed, and the `m0` tag is held back until the roadmap has been rewritten.
 **Outcome:** accepted.
+
+### #10 — 2026-12-12 — Review comments on docs/requirements.md
+> Review comments are below -
+>
+> FR-10 : lets drop this. Not a real world requirement.
+> FR-12: Lets drop this feature as well.
+> I think 2 commands are enough for clients to get data - 1. SUBSCRIBE instrument 2. SNAPSHOT instrument
+>
+> 9. Components and testability
+> BoundedMpscQueue<T>: Add unit test for block on empty as well.
+>
+> 14. Open questions for review
+> 1. Yes lets keep this behavior that is flag it
+> 2. yes lets keep the last value
+> 3. For assignment purpose, lets conflate it. But question is when conflated data is being published. Conflated data should be pulished in order on publish queue once queue gets space.
+
+**AI response:** applied every comment to `docs/requirements.md`. Removed FR-10 and FR-12 but kept the IDs as struck-through entries. Added FR-16 `SNAPSHOT <instrument>` and redefined FR-11 as `SUBSCRIBE <instrument>`. Moved the counters to shutdown output, since `STATS` was no longer a command. Added §6.1, an ordered pending-publish queue. Made `seq` per-instrument. Added the blocking-when-empty test and `PendingPublishQueue` tests. Turned §14 into a table of review decisions. Updated the diagrams to match. Details: [DD-9](design-decisions.md#dd-9-requirements-review-client-protocol-and-scope-prompt-10), [DD-10](design-decisions.md#dd-10-conflation-and-publish-order-prompt-10).
+Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now points to requirements.md; there is a code layout section; milestones are re-sequenced to M0–M12 (about 10h, with a budget guard listing what gets cut first); the recording protocol now includes design-decisions.md and `/export`.
+**Outcome:** accepted, pending my re-review.
+
+### #11 — 2026-12-12 — Commit the review changes
+> lets commit it.
+
+**AI response:** checked the files for personal data, then made three commits: the requirements review changes, the roadmap rewrite, and the AI-usage records. No push and no tag yet: the transcript export is still pending.
+**Outcome:** accepted.

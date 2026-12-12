@@ -32,4 +32,17 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 **AI input I accepted:** TCP rather than shared memory. Shared memory would need a lock-free ring between processes plus cleanup when a process crashes, which is more risk for little gain at this size. Also accepted: different full-queue policies. The ingest queue blocks when full, so backpressure reaches the source through TCP. The publish queue conflates instead of blocking, so the aggregator never stalls.
 **Cost:** about 2–2.5 extra hours (requirements §13). The roadmap is to be rewritten after my review of the requirements.
 
-**Open concerns:** _my review comments on docs/requirements.md are next_
+**Open concerns:** resolved in the review below. Note that the output row above describes the first draft; the client commands were narrowed in that review (DD-9).
+
+### Review of docs/requirements.md (prompt #10)
+
+**What I checked:** every functional requirement against how real market-data distribution works; the client protocol; the test list; the open questions.
+
+**Changes I required:**
+- Remove the all-instrument `SNAPSHOT`/`GET` (FR-10) and the snapshot file (FR-12). Clients get only `SUBSCRIBE <instrument>` and `SNAPSHOT <instrument>`.
+- Add an MPSC unit test for blocking when empty.
+- Conflated data must be **published in order once the queue has space**. The draft's unordered "dirty set" did not guarantee that.
+
+**Accepted as proposed:** the crossed-book flag; last value wins on equal timestamps; conflation rather than per-client queues.
+
+**AI refinements I accepted while it applied my comments:** per-instrument `seq`; conflation replaces the value in place and keeps its FIFO slot (to avoid starvation); FR-13 counters moved to shutdown output.

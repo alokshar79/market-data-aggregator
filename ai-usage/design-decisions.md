@@ -124,3 +124,38 @@ The AI proposed these; I accepted them, subject to my review comments on require
 **AI's first approach:** a Python script (`tools/export_transcript.py`) to convert Claude Code's `.jsonl` session files into Markdown and redact personal data (the user's e-mail appears in context the tool injects automatically).
 **What happened:** the AI tool's safety system stopped the file write, so no script was created.
 **Replacement (accepted):** export each session with Claude Code's built-in `/export` command at every milestone, then check and redact by hand. This limitation is disclosed in [README.md](README.md).
+
+---
+
+## DD-9: Requirements review: client protocol and scope (prompt #10)
+
+**AI proposal (requirements draft):**
+- FR-10: `SNAPSHOT` of all instruments, plus `GET <instrument>`.
+- FR-11: `SUBSCRIBE` to everything.
+- FR-12: an optional periodic snapshot file.
+- FR-13: a `STATS` command.
+
+**My decision:** drop FR-10 (*"Not a real world requirement"*) and FR-12. Clients get only **`SUBSCRIBE <instrument>`** and **`SNAPSHOT <instrument>`**.
+**How the AI applied it:**
+- Kept the requirement IDs stable: FR-10 and FR-12 are struck through and marked "removed in review", and `SNAPSHOT <instrument>` is the new FR-16. Existing references stay valid and the review trail shows in the doc.
+- `STATS` fell outside the two commands, so the counters (FR-13) are now printed at shutdown instead.
+- Added: subscribing to an instrument not seen yet is allowed, several subscriptions can share one connection, and unknown or bad commands get `ERR` responses.
+
+**Other review decisions:**
+- **Crossed book across sources:** publish it and flag it (`crossed=1`), as the AI proposed.
+- **Equal timestamps from the same source:** keep the last value, as the AI proposed.
+- **MPSC tests:** I added a requirement for a unit test of **blocking when empty**.
+
+---
+
+## DD-10: Conflation and publish order (prompt #10)
+
+**AI proposal (requirements draft, §6):** if the SPSC ring is full, add the instrument to an unordered **dirty set**, and re-send the latest state of dirty instruments "after the next pop". Sequence numbers were global.
+**My review:** *"For assignment purpose, lets conflate it. But question is when conflated data is being published. Conflated data should be pulished in order on publish queue once queue gets space."* The draft did not say when conflated data is published, and an unordered set gives no ordering guarantee.
+**AI refinement (accepted, requirements §6.1):**
+- **Pending-publish queue:** a FIFO of instruments plus the latest update for each one.
+- **No overtaking:** once anything is pending, new updates go through the queue, so publish order matches compute order.
+- **Replace in place:** conflation replaces an instrument's value and **keeps its FIFO slot**. The alternative, moving it to the back, could keep a busy instrument from ever being published.
+- **When it flushes:** before and after each ingest batch, and on a 1 ms timer while ingest is idle. Flushing stops at the first failed `try_push`, which preserves order.
+- **Bounded:** at most one entry per instrument.
+- **AI-initiated change:** `seq` became **per-instrument** instead of global. With per-instrument subscriptions a global sequence would show gaps for every other instrument's updates, so a subscriber could not tell when its own instrument had been conflated.
