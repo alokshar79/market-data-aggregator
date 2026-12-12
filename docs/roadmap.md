@@ -1,117 +1,94 @@
 # Roadmap: Market Data Aggregation Service (C++ Team Lead take-home)
 
 ## Context
-The assignment is in `assignment-doc/Home_Assessment.pdf`. It asks for a small C++ app where several simulated sources concurrently push quotes `{source, instrument, bid, offer, timestamp}`. The app keeps the latest valid quote per (source, instrument), works out the best bid (max) and best offer (min) per instrument, and lets consumers read that aggregated view.
+The assignment asks for a small C++ app that receives simulated quotes `{source, instrument, bid, offer, timestamp}` from several sources at once. It keeps the latest valid quote per (source, instrument), computes the best bid (max) and best offer (min) per instrument, and makes that aggregated view available to consumers.
 - **Must have:** thread safety, RAII, clean shutdown, input validation, automated tests.
 - **Budget:** 8–10 hours, within 5 days.
 - **The process is graded as heavily as the code:** incremental commits (never squashed), design docs with a diagram, assumptions and trade-offs, a time breakdown, and a **complete chronological AI-usage record** in `ai-usage/`.
 - **The interview will cover:** randomly chosen commits, the AI prompts and their outputs, peer review of changes, and adapting the design to a new requirement.
 
-**Decisions made:**
-- C++17 + GoogleTest (pulled in with FetchContent).
-- We work milestone by milestone: Claude implements a milestone, the user reviews it, then we commit.
-- Optional extensions are deferred. The design must leave clean seams so each one can be added cheaply later.
+**Decisions** (details in [ai-usage/design-decisions.md](../ai-usage/design-decisions.md)):
+- C++17 + GoogleTest, pulled in with FetchContent (DD-1).
+- Optional extensions are deferred, but the design leaves a clear hook for each (DD-2).
+- Work proceeds milestone by milestone: the AI implements a milestone, I review it, then we commit (DD-3).
+- **Architecture:** feed handlers → MPSC queue → one aggregator thread → SPSC queue → publisher, over loopback TCP (DD-5 to DD-7, DD-9, DD-10). This replaces the first roadmap's in-process, lock-based design (DD-4).
 
-Repo state: an initial commit (README stub), empty `ai-usage/README.md` and `ai-usage/review-log.md`, and the PDF. Remote: `github.com/alokshar79/market-data-aggregator`. Toolchain: GCC 15, Clang 21, CMake 4.2, Ninja, clang-tidy, clang-format. No valgrind, so we use the sanitizers instead.
+**Specification:** [docs/requirements.md](requirements.md) is the single source of truth for behaviour, threads, queues and protocols. This roadmap covers only *how and when* we build it.
+
+Toolchain: GCC 15, Clang 21, CMake 4.2, Ninja, clang-tidy, clang-format. There is no valgrind, so we use the sanitizers instead.
 
 ---
 
 ## 1. AI-usage recording protocol (applies to every milestone)
 
-Files in `ai-usage/`:
-
-| File | Content |
+| File in `ai-usage/` | Content |
 |---|---|
-| `README.md` | Tools and models used: Claude Code VS Code extension with Claude Opus 5.5 (`claude-opus-5-5`), plus any other tool the user uses (it must be logged manually). How the recording was done. **Recording limitations:** hidden system prompts, subagent internals and tool-harness context are not included. How AI output was reviewed (link to review-log). |
-| `prompt-log.md` | **Chronological record of every user prompt, verbatim**: #, date/time, milestone, prompt text, a one-line summary of the AI response, and the outcome (accepted / modified / rejected / abandoned). Includes corrective instructions and dead ends. |
-| `review-log.md` | One section per milestone: what the AI produced, what the user checked (diff read, tests, sanitizers), what was changed or rejected, and why. |
-| `transcripts/` | Exported Claude Code session transcripts. Exported with Claude Code's `/export` command, then **checked by hand for personal data** (email, local paths, account ids), which is removed before committing. |
+| `README.md` | Tools and models, how the recording is done, recording limitations, how AI output is reviewed. |
+| `prompt-log.md` | **Every prompt I give, word for word and in order.** This includes answers to the AI's questions and comments given when rejecting an edit. Each entry has a short response summary and the outcome (accepted / modified / rejected / abandoned / failed). |
+| `design-decisions.md` | Every design or process suggestion from the AI: the options it offered (word for word when offered as a choice), its recommendation and reasoning, my decision and why. Suggestions I overrode are recorded too. |
+| `review-log.md` | One section per milestone: what the AI produced, how I checked it, and what I changed or rejected, and why. |
+| `transcripts/` | Full conversation, exported with Claude Code's `/export`. **I check it by hand for personal data** (email, local paths, account ids) and remove any before committing. |
 
 **Checkpoint ritual at the end of every milestone:**
-1. Build and run all tests (plus the TSAN/ASAN preset from M4 onward). Everything must be green.
-2. The user reviews the diff. Any feedback becomes a recorded prompt, and the fixes are applied.
-3. Append the milestone's prompts to `prompt-log.md` and a section to `review-log.md`.
-4. Export the transcript with `/export`, remove personal data, and save it to `ai-usage/transcripts/`.
-5. Update `docs/time-log.md` with the approximate time spent.
-6. Commit the code in small logical commits, then make a separate `docs(ai-usage): record milestone N` commit. Tag `mN` so the interviewers can find each stage.
+1. Build. Run all tests and, from M4 onward, the TSAN and ASAN/UBSAN presets. Everything must be green.
+2. I review the diff. My comments are logged as prompts, and the fixes are applied.
+3. Update the prompt log, the design decisions (for any new suggestion or decision) and the review log.
+4. Update `docs/time-log.md` with approximate time spent.
+5. Commit code in small logical commits, then a separate `docs(ai-usage): …` commit. Tag `mN`.
+6. Export the transcript with `/export`, remove personal data, and commit it to `ai-usage/transcripts/`. A transcript covers several milestones, so one export per working session is enough.
 
-The commit style is Conventional Commits (`feat:`, `test:`, `build:`, `docs:`, `refactor:`, `fix:`). Never squash.
-
----
-
-## 2. Target architecture (C++17)
-
-```
-include/mda/            src/                  apps/main.cpp
-  types.hpp   Quote, BestQuote, SourceId, InstrumentId, Timestamp
-  validation.hpp/.cpp   validate(const Quote&) -> ValidationResult (enum of reasons)
-  clock.hpp             IClock + SystemClock/ManualClock     <- seam: stale expiry, deterministic tests
-  update_sink.hpp       IUpdateSink { onUpdate(Quote) }      <- seam: insert a queue / backpressure later
-  quote_book.hpp/.cpp   per-instrument: map<source, Quote>, recompute best
-  aggregator.hpp/.cpp   implements IUpdateSink; map<instrument, Book>; snapshot API; stats
-  listener.hpp          IAggregateListener::onBestChanged    <- seam: async consumers
-  stats.hpp             atomic counters accepted/rejected-by-reason <- seam: metrics/logging
-  simulated_source.hpp/.cpp  RAII thread, random-walk generator, stop flag, joins in dtor
-tests/  (GoogleTest)    docs/ (design.md, diagrams, time-log.md, roadmap.md)
-```
-
-**Key design points (each will be documented with the alternatives we considered):**
-- **Validation (pure function).** Reject an update if:
-  - the source or instrument id is empty;
-  - bid or offer is NaN, infinite or ≤ 0;
-  - bid > offer (a crossed quote from a single source). bid == offer (locked) is allowed and documented;
-  - the timestamp is missing or zero.
-
-  Rejected updates are counted by reason and never touch state.
-- **Concurrency.**
-  - The aggregator holds `std::shared_mutex` over the instrument map. Lookups take a shared lock; creating a new instrument takes a unique lock.
-  - Each `QuoteBook` has its own `std::mutex`, so different instruments update in parallel.
-  - Books are held by `std::unique_ptr`, so their addresses stay stable while the map grows.
-  - The best bid/offer is recomputed in O(sources) under the book lock. The source count is small, so this is simpler than an ordered structure (trade-off documented).
-- **Consumer access.**
-  - Pull API: `std::optional<BestQuote> getBest(instrument)` and `std::vector<BestQuote> snapshot()`. Both return copies, so no lock or reference escapes.
-  - Push seam: `IAggregateListener`, notified **outside** the book lock. It is synchronous now, and an async queue adapter can be added later.
-- **Prices.** Stored as `double`, since we only compare them and do no arithmetic. Fixed-point ticks are documented as the production alternative.
-- **Shutdown.** `SimulatedSource` owns its `std::thread` (RAII):
-  - `stop()` sets an atomic flag and joins; the destructor calls `stop()`.
-  - The app handles SIGINT/SIGTERM through a signal-safe flag.
-  - Shutdown order: stop the sources, then the consumer/printer thread, then print the final snapshot.
-- **How the optional extensions plug in later:**
-  - **Out-of-order updates:** one timestamp comparison in `QuoteBook::apply`.
-  - **Stale expiry:** use `IClock` and a TTL while computing the best quote.
-  - **Async consumers/backpressure:** a bounded-queue `IUpdateSink` decorator, or a queued listener adapter.
-  - **Benchmarking:** a separate `bench/` target.
-  - **Logging/metrics:** extend `Stats` and add a logger interface.
+Commit style is Conventional Commits (`feat:`, `test:`, `build:`, `docs:`, `refactor:`, `fix:`). Never squash. Push only when I ask.
 
 ---
 
-## 3. Milestones (≈9h total)
+## 2. Code layout
 
-| # | Milestone | Main commits | Est. |
-|---|---|---|---|
-| **M0** | Planning and AI-usage scaffolding: copy this roadmap to `docs/roadmap.md`; fill in the `ai-usage/README.md` skeleton; create `prompt-log.md` (starting with this session's prompts); export the first transcript with `/export`; add `.gitignore` (build dirs). **Recommendation:** do not commit the employer's PDF; add it to `.gitignore`. | `docs: add roadmap`, `docs(ai-usage): recording scaffolding` | 0.5h |
-| **M1** | Build skeleton: `CMakeLists.txt` (library `mda_core`, app `mda_app`, `mda_tests`); `CMakePresets.json` (debug, release, asan+ubsan, tsan); warnings `-Wall -Wextra -Wpedantic -Werror`; GoogleTest via FetchContent with `gtest_discover_tests`; `.clang-format`, `.clang-tidy`; one smoke test; README build section. Optional: a GitHub Actions CI job (gcc+clang, tsan). | `build: cmake skeleton…`, `ci: …` | 0.75h |
-| **M2** | Domain types and validation, with table-driven tests for every rule and the boundaries (NaN, inf, 0, negative, locked, crossed, empty ids). | `feat: quote types`, `feat: validation`, `test: …` | 1h |
-| **M3** | `QuoteBook` + `Aggregator`, single-threaded: latest quote per source replaces the old one; best bid and best offer may come from different sources; one or many sources; unknown instrument → `nullopt`; rejected updates leave state unchanged; `Stats` counters. | `feat: quote book`, `feat: aggregator`, `test: …` | 1.25h |
-| **M4** | Concurrency: locking as above, snapshot API, listener seam. Stress tests: N writer threads × M instruments with concurrent readers, checking invariants (best = max/min of the final per-source quotes), run under the **TSAN** preset with no races. | `feat: thread-safe aggregator`, `test: concurrent stress` | 1.25h |
-| **M5** | `SimulatedSource` (seeded RNG, configurable rate) + `apps/main.cpp`: CLI args (sources, instruments, duration), a periodic snapshot printer, SIGINT handling and clean shutdown. Tests: start/stop/destructor joins, repeated stop is safe, no leaks under ASAN. | `feat: simulated source`, `feat: app`, `test: lifecycle` | 1.25h |
-| **M6** | Documentation: `docs/design.md` (architecture, components, data flow, concurrency model, decisions and alternatives, assumptions/validation rules, limitations, production evolution, how the optional extensions fit); Mermaid component and sequence diagrams; full README (prerequisites, build/run/test, presets). | `docs: design`, `docs: readme` | 1.5h |
-| **M7** | Self-review: run `/code-review`, clang-tidy and both sanitizer presets; act on the findings and record which were accepted or rejected in review-log (this is good interview material). | `refactor/fix: …` | 0.75h |
-| **M8** | *(Optional, only if within budget)* Extensions in priority order: out-of-order + stale expiry → stats/logging → benchmark → async consumers. Each comes with its own tests and doc update. | per extension | ≤1.5h |
-| **M9** | Submission: finish `docs/time-log.md`; list any incomplete items and next steps; do the final AI-usage export; **verify a fresh clone builds and tests pass**; tag `submission-final`; push; send the repo link and final commit hash to the recruiter. | `docs: finalize`, tag | 0.5h |
+```
+include/mda/ + src/
+  core/      quote.hpp (Quote, BestQuoteUpdate), parser, validation, quote_book, pending_publish_queue, stats
+  queue/     bounded_mpsc_queue.hpp, spsc_ring.hpp            (header-only templates)
+  net/       fd.hpp (RAII fd), tcp.hpp/.cpp (listen/connect/poll helpers), line_framer
+  engine/    feed_handler, aggregator, publisher, application  (threads live here)
+  sim/       feed_simulator                                    (library, used by binary + e2e test)
+apps/        mda_aggregator.cpp, mda_feed_sim.cpp
+tests/       unit/ (core, queue), integration/ (net, engine), e2e/
+docs/        requirements.md, design.md, roadmap.md, time-log.md
+```
+Dependency rule: `core` and `queue` have no I/O and no threads (requirements NFR-6). `net` knows nothing about the domain. Only `engine` combines them.
 
-The user reviews each milestone before we commit, following the checkpoint ritual in §1.
+---
+
+## 3. Milestones (≈10 h total)
+
+| # | Milestone | Main deliverables | Requirements | Est. |
+|---|---|---|---|---|
+| **M0** | Planning, requirements, AI-usage setup | roadmap, requirements, `ai-usage/*`, `.gitignore`, first transcript export | — | 1.0h (spent) |
+| **M1** | Build skeleton | `CMakeLists.txt` (`mda_core` lib, two apps, tests); `CMakePresets.json` (debug, release, asan+ubsan, tsan); `-Wall -Wextra -Wpedantic -Werror`; GoogleTest via FetchContent with `gtest_discover_tests`; `.clang-format`, `.clang-tidy`; smoke test; README build section | NFR-1 | 0.5h |
+| **M2** | Domain types, line parser, validation | `Quote`, `BestQuoteUpdate`; parser using `std::from_chars` for integers and `strtod` for doubles (GCC supports `from_chars` for doubles, Clang's libc++ may not, so it is checked in M1); `validate()` for V-1 to V-6; table-driven tests for every rule and boundary | FR-2, FR-4, §2.2 | 1.0h |
+| **M3** | QuoteBook and PendingPublishQueue (single-threaded) | latest quote per source; best bid/offer with tie-breaks; crossed flag; V-7 (out-of-order rejected, equal timestamp: last value wins); per-instrument `seq`; ordered conflation queue (FIFO, replace in place keeps the slot, flush stops at the first failure) | FR-5 to FR-8, §6.1 | 1.0h |
+| **M4** | Queues | `BoundedMpscQueue<T>`: blocking push/pop, `pop_batch`, `close`; tests for **blocking when empty** and when full, waking on close, drain after close, N-producer stress. `SpscRing<T>`: lock-free with acquire/release; tests for wrap-around, full/empty, 1×1 ordering stress. All under **TSAN** | §6 | 1.25h |
+| **M5** | Aggregator engine | `Aggregator::process(batch)` core, tested without threads (including a tiny ring that forces conflation and a check of publish order); thread loop with `pop_batch` timeout while items are pending; shutdown drain (flush pending, then set `done`); `Stats` | FR-7, NFR-4, §6.1, §7 | 1.0h |
+| **M6** | Network layer, feed handler, simulator | RAII `Fd`, TCP helpers, `LineFramer` (handles partial reads and lines over 256 bytes); `FeedHandler` thread (poll, parse, validate, push, reconnect with backoff, V-3); `FeedSimulator` (seeded random walk, rate, invalid ratio) and the `mda_feed_sim` binary; integration tests over loopback | FR-1 to FR-4, §5.1 | 1.5h |
+| **M7** | Publisher | poll loop; command parser (`SNAPSHOT <i>`, `SUBSCRIBE <i>`, `ERR`); per-client subscription set and output buffer; slow-client disconnect; drains SPSC every 1 ms; integration tests (known/unknown instrument, image then stream, only the subscribed instrument, bad command, slow client) | FR-9, FR-11, FR-16, §5.2 | 1.25h |
+| **M8** | Application wiring and shutdown | CLI parsing and validation (FR-15); `Application` owns everything; signals blocked before any thread starts, then `sigwait`; ordered shutdown (§7); final stats printout; **end-to-end test**: sim + app + subscriber, SIGINT, exit 0, final view correct | FR-13 to FR-15, §7 | 1.0h |
+| **M9** | Design documentation and README | `docs/design.md` (architecture, components, concurrency model, decisions and alternatives, limitations, production evolution, extension hooks; reuses the requirements diagrams); README with prerequisites, build/run/test, presets and an `nc` demo | brief §5–6 | 1.0h |
+| **M10** | Self-review | `/code-review`, clang-tidy, both sanitizer presets, a fresh pass over the concurrency code; fixes, plus a record of accepted and rejected findings in review-log (interview material) | — | 0.5h |
+| **M11** | *(Optional, only within budget)* Extensions | priority order: stale-quote expiry (`IClock` + TTL) → latency histogram from `recv_ns` → benchmark target | §11 | ≤1.0h |
+| **M12** | Submission | complete `docs/time-log.md`; list incomplete items and next steps; final transcript export; **clean clone builds and passes tests**; tag `submission-final`; push; send the repo link and final commit hash | brief §8, §11 | 0.5h |
+
+**Budget guard:** the core build (M1–M8) is about 8.5h. If it runs over, these are cut first: M11 entirely, then the reconnect backoff (FR-3) is reduced to a single retry. Every cut is documented as a known limitation, as the brief requires.
 
 ---
 
 ## 4. Verification
-- `cmake --preset debug && cmake --build --preset debug && ctest --preset debug`: every test passes.
-- `tsan` and `asan` presets: build and test with zero sanitizer reports (M4 onward).
-- `./build/release/apps/mda_app --sources 4 --instruments 3 --duration 5`: prints changing best bid/offer snapshots; Ctrl-C exits cleanly with exit code 0.
-- Final check: fresh `git clone` into a temp directory, then build and test following only the README.
-- `ai-usage/prompt-log.md` has an entry for every prompt in every transcript. Spot-check that no email or personal data remains after redaction.
-
-## 5. First actions after approval (M0)
-1. Create `docs/roadmap.md` (this plan), `.gitignore`, `ai-usage/README.md`, and `ai-usage/prompt-log.md` (entries #1–#2 from this session), plus the review-log template.
-2. Export the current session with `/export` and remove personal data.
-3. The user reviews it; then we commit and tag `m0`.
+- `cmake --preset debug && cmake --build --preset debug && ctest --preset debug`: all green.
+- `tsan` and `asan` presets: zero sanitizer reports.
+- Manual demo:
+  ```
+  ./build/release/apps/mda_feed_sim --sources SRC_A:7001,SRC_B:7002 --instruments EURUSD,GBPUSD --rate 100 &
+  ./build/release/apps/mda_aggregator --source SRC_A=127.0.0.1:7001 --source SRC_B=127.0.0.1:7002 --listen 9000 &
+  printf 'SNAPSHOT EURUSD\nSUBSCRIBE GBPUSD\n' | nc localhost 9000
+  kill -INT %2   # aggregator exits cleanly with code 0 and prints its stats
+  ```
+- Clean `git clone` into a temp directory, then build and test following only the README.
+- AI records: every prompt in the transcripts appears in `prompt-log.md`. Spot-check that no personal data remains.
