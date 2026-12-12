@@ -1,0 +1,14 @@
+# Build output
+build/
+out/
+cmake-build-*/
+compile_commands.json
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Assignment brief (employer-supplied document; not redistributed)
+assignment-doc/
