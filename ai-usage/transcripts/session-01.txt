@@ -1,0 +1,1469 @@
+
+❯ I have to complete assignment under assignment-doc folder. First go through
+  that doc and lets prepare the plan how we are going to do it. It has some
+  instruction to record AI conversations and code at some milestones etc.
+  Incorporate all those instructions in plan or road-map how we are going to
+  complete it. Lets start with that first and prepare the plan.
+
+● I'll start by reading the assignment docs directly.
+
+  Searched for 1 pattern, read 4 files (ctrl+o to expand)
+
+● Now let me check the available toolchain so the plan's build choices are
+  realistic.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Your toolchain checks out, and this session is already saved as an exportable
+  transcript that will cover most of the Section 7 AI-usage requirement. I need
+  a few decisions from you before I write the roadmap. · summary
+
+● Answered Claude's questions:
+  ⎿  · Which C++ standard and test framework should the project use? → C++17 +
+     GoogleTest
+     · Which optional extensions (Section 3) should we actually implement? The
+     rest will be covered in the design doc as 'how the design accommodates it'.
+     → We will pick optional later if time permits, but our apporach should be
+     like we can accomodate these reqs easily later.
+     · How do you want us to split the work, given you'll need to defend every
+     commit in the interview? → Milestone-by-milestone (Recommended)
+
+● I have what I need. Writing the plan now.
+
+● Updated plan
+  ⎿  /plan to preview
+  ⎿  Error: Tool permission request failed: AbortError: Tool permission stream
+     closed before response received
+
+❯ Save the roadmap plan you just created to docs/roadmap.md in this repo. Don't
+  change anything else.
+  ⎿  1 agent type available
+  ⎿  5 skills available
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I saved the roadmap to docs/roadmap.md, copied exactly from the plan. I had to
+  create the docs/ folder for it, since it didn't exist yet. Nothing else
+  changed: I didn't commit anything, and the ai-usage/ files and the PDF are
+  untouched.
+
+  When you're ready we can start the rest of M0:
+  - write the AI-usage README and the prompt log;
+  - write the script that exports this conversation and removes your email and
+    other personal details;
+  - add a .gitignore. It would also keep the assignment PDF out of the repo,
+    since that's the company's document.
+
+  Then you review it and we make the first commits.
+
+❯ Okay lets do the M0. Then I want to build requirement doc with details of
+  threads, queues, one tick end to end diagram.
+
+● Starting M0. First I'll look at the transcript format so I can write the
+  export script.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Each transcript line is a JSON record, and only the user and assistant records
+  matter, so the account and API metadata stays out of the export. Next I'll
+  check which content block types appear in those messages. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The transcript is easy to work with, since human prompts are clearly marked.
+  Your email appears twice in injected context and needs redacting in the
+  export, and I'm writing the M0 files next. · summary
+
+● Write(tools/export_transcript.py)
+  ⎿  Error: Not run: the response that made this tool call was stopped by a
+     safety classifier.
+
+∷ Opus 5.5's safeguards stopped the response above · continuing once
+  with that noted
+
+● The transcript export script write was blocked, so I'll use Claude Code's
+  built-in /export at each milestone and save the output under
+  ai-usage/transcripts/. Next I'm writing the rest of M0. · summary
+
+● Write(.gitignore)
+  ⎿  Wrote 14 lines to .gitignore
+       1 # Build output
+       2 build/
+       3 out/
+       4 cmake-build-*/
+       5 compile_commands.json
+       6
+       7 # Editor / OS
+       8 .vscode/
+       9 .idea/
+      10 *.swp
+     … +4 lines (ctrl+o to expand)
+
+● Write(ai-usage/README.md)
+  ⎿  Wrote 38 lines to ai-usage/README.md
+      1 # AI usage
+      2
+      3 This directory records how AI was used while building this projec
+        t, as Section 7 of the assignment requires.
+      4
+      5 ## Tools and models
+      6
+      7 | Tool | Model | Used for |
+      8 |---|---|---|
+      9 | Claude Code (VS Code extension) | Claude Opus 5.5 (`claude-opus
+     … +30 lines (~2 KB) (ctrl+o to expand)
+
+● Write(ai-usage/prompt-log.md)
+  ⎿  Wrote 33 lines to ai-usage/prompt-log.md
+       1 # Prompt log
+       2
+       3 Every prompt and follow-up instruction given to the AI, in order
+          and word for word. Tool: Claude Code with Claude Opus 5.5. Time
+         s are UTC.
+       4
+       5 Outcome values: **accepted** (used as produced), **modified** (u
+         sed after changes), **rejected**, **abandoned**, **failed** (the
+          tool did not complete it).
+       6
+     … +27 lines (ctrl+o to expand)
+
+● Write(ai-usage/review-log.md)
+  ⎿  Wrote 22 lines to ai-usage/review-log.md
+      1 # Review log
+      2
+      3 How I reviewed the AI's output at each milestone, and what I acce
+        pted, changed or rejected.
+      4
+      5 Each entry has the same headings: **What the AI produced** · **Ho
+        w I checked it** · **Changes or rejections, and why** · **Open co
+        ncerns**.
+      6
+      7 ---
+     … +15 lines (ctrl+o to expand)
+● The roadmap still refers to the export script, so I'll update those lines to
+  match.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● M0 files are ready but uncommitted; the requirements doc hinges on whether the
+  ingest side gets queues, since the roadmap has source threads calling the
+  aggregator directly. Please confirm which threading model the doc should
+  describe. · summary
+
+● Answered Claude's questions:
+  ⎿  · Which threading/queue model should the requirements doc specify for the
+     path from sources to the aggregator to consumers? → Lets design application
+     which is closest to real aggregator. So lets replace source thread by
+     consumer threads. These consumer threads should consume data from
+     somewhere. In real world it would be using RFA and consuming data over
+     network. but in this example app we need to consume data in some simplest
+     way possible. Like over shared memory or tcp/ip connection. Then these
+     consumer should dump data in MPSC consumer. Lets have only one aggregator
+     thread at the moment as aggregation is light work. Then lets dump aggreated
+     data in publisher SPSC queue. where Publisher thread consumes data from
+     and publish over some TCP/IP connection or dump into file, or any other
+     simple way so that this data can be requested from outside of this
+     application.
+
+● The pipeline design is set: feed threads into an MPSC queue, one aggregator,
+  an SPSC queue, then a publisher. I'm using TCP on loopback for both ends,
+  since shared memory would add crash-cleanup risk for little gain, and I'm
+  writing the requirements doc now. · summary
+
+● Write(docs/requirements.md)
+  ⎿  Error: The user doesn't want to proceed with this tool use. The tool use
+     was rejected (eg. if it was a file edit, the new_string was NOT written to
+     the file). The user provided the following reason for the rejection:
+     Section 8 is broken. Error is appearing - Parse error on line 23:
+
+● The tick diagram's line 23 had a semicolon that Mermaid reads as a statement
+  separator, so I removed it; the other diagrams are clean. · summary
+
+● Write(docs/requirements.md)
+  ⎿  Error: The user doesn't want to proceed with this tool use. The tool use
+     was rejected (eg. if it was a file edit, the new_string was NOT written to
+     the file). The user provided the following reason for the rejection:  Yes
+     write it requirements.md file. I have few review comments. Lets work on
+     those and the rewrite road map file. The overriding design choice decision
+     should be recorded in our logs as per requirement set in assignment.
+
+● Writing the file now. Then I'll record the design change and these prompts in
+  the logs.
+
+● Write(docs/requirements.md)
+  ⎿  Wrote 309 lines to docs/requirements.md
+      1 # Market Data Aggregator: Requirements and Runtime Model
+      2
+      3 Status: **draft for review** · Scope: C++17, Linux (POSIX sockets
+        ), no third-party runtime dependencies (GoogleTest is used for te
+        sts only).
+      4
+      5 This document says *what* the system must do and *how it runs*: t
+        hreads, queues, protocols and the path of one tick. `design.md` (
+        M6) will cover the rationale and the alternatives in more depth.
+      6
+     … +303 lines (ctrl+o to expand)
+
+● Now I'll record the prompts and the design change in the logs.
+
+● Update(ai-usage/prompt-log.md)
+  ⎿  Error: The user doesn't want to proceed with this tool use. The tool use
+     was rejected (eg. if it was a file edit, the new_string was NOT written to
+     the file). The user provided the following reason for the rejection:  Does
+     your design suggestions are recorded somewhere. The one liner brief
+     included in prompt log does not give enough insight what were these.
+
+● Update(ai-usage/review-log.md)
+  ⎿  Added 14 lines, removed 1 line
+      19  - Put off the optional extensions, but required the design to l
+          eave clear extension points for them.
+      20  - The transcript-export script was not created because the AI t
+          ool's safety system stopped it. Transcripts are exported with `
+          /export` instead and checked by hand.
+      21 
+      22 -**Open concerns:** _to be filled in during my review_          
+      22 +### Design change: the runtime architecture (prompt #5)        
+      23 +                                                               
+      24 +| | AI's original proposal (roadmap §2) | My decision |        
+      25 +|---|---|---|                                                  
+      26 +| Ingestion | Simulated source threads inside the app call `Agg
+         +regator::onUpdate()` directly | **Feed-handler threads** read f
+         +rom an external feed over **loopback TCP**, from a separate sim
+         +ulator process, much as a real aggregator reads vendor feeds (e
+         +.g. RFA) |                                                     
+      27 +| Hand-off | No queue. Per-instrument `std::mutex` plus a `shar
+         +ed_mutex` on the instrument map | **Bounded MPSC ingest queue**
+         + from the feed handlers to the aggregator |                    
+      28 +| Aggregation | Runs on the caller's thread, protected by locks
+         + | **One aggregator thread** that owns all the state and needs 
+         +no locks (aggregation is light work) |                         
+      29 +| Output | Consumers pull copies, plus a synchronous listener h
+         +ook | **SPSC publish queue** to a **publisher thread** that ser
+         +ves `SNAPSHOT`/`GET`/`SUBSCRIBE` over TCP (and optionally write
+         +s a file), so the data can be requested from outside the applic
+         +ation |                                                        
+      30 +                                                               
+      31 +**Why:** the system should look like a real aggregator, and the
+         + queues and backpressure should be explicit parts of the design
+         +, not seams left for later.                                    
+      32 +**AI input I accepted:** TCP rather than shared memory. Shared 
+         +memory would need a lock-free ring between processes plus clean
+         +up when a process crashes, which is more risk for little gain a
+         +t this size. Also accepted: different full-queue policies. The 
+         +ingest queue blocks when full, so backpressure reaches the sour
+         +ce through TCP. The publish queue conflates instead of blocking
+         +, so the aggregator never stalls.                              
+      33 +**Cost:** about 2–2.5 extra hours (requirements §13). The roadm
+         +ap is to be rewritten after my review of the requirements.     
+      34 +                                                               
+      35 +**Open concerns:** _my review comments on docs/requirements.md 
+         +are next_                                                      
+
+● I'm adding a dedicated design-decisions record that will hold the options the
+  AI presented, its recommendations and reasons, and your choices, with the
+  prompt-log entries linking to it. · summary
+
+● Write(ai-usage/design-decisions.md)
+  ⎿  Wrote 126 lines to ai-usage/design-decisions.md
+       1 # Design decisions: AI proposals and my decisions
+       2
+       3 This file records every design or process suggestion the AI made
+         , what I decided, and why. It complements [prompt-log.md](prompt
+         -log.md), which holds what I asked, and [review-log.md](review-l
+         og.md), which records how I checked the output.
+       4
+       5 Each entry has the same parts:
+       6 - **Context**
+       7 - **Options as the AI presented them** (word for word where they
+     … +120 lines (~9 KB) (ctrl+o to expand)
+
+● Now I'll redo the prompt-log entries, linking to the decision records, and add
+  the new file to the AI-usage README.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Your AI suggestions are now recorded in detail in
+  ai-usage/design-decisions.md. Nothing is committed yet. Each entry, DD-1 to
+  DD-8, gives:
+  - the options the AI offered, word for word where they were presented as a
+    choice;
+  - what the AI recommended and why;
+  - what you decided and why;
+  - where the decision shows up in the docs.
+
+  DD-4 is the AI's original in-process, lock-based design. DD-5 records how your
+  feed-handler → MPSC → aggregator → SPSC → publisher design overrode it. DD-6
+  (TCP rather than shared memory) and DD-7 (block when the ingest queue is full,
+  conflate when the publish queue is full) are the AI suggestions you accepted.
+
+  Where everything is:
+  - docs/requirements.md: requirements, the thread and queue tables, the two
+    protocols, the shutdown sequence and the one-tick diagram (the Mermaid parse
+    error is fixed).
+  - ai-usage/prompt-log.md: prompts #1–#8 word for word, linked to the decision
+    records.
+  - ai-usage/review-log.md: the design-change entry under M0.
+
+  I couldn't create the transcript export script because its write was stopped.
+  You'll need to save each transcript yourself with /export at the end of every
+  milestone and check it for your email before committing.
+
+  Decision for you: I suggest we commit the current state, original roadmap
+  included, before working through your review comments and rewriting the
+  roadmap. That way the AI's original design (DD-4) and your change to it are
+  both visible in the commit history, which the interviewers will look at. Say
+  if you'd like that, and send your comments on the requirements doc.
+
+❯ sure lets commit it.
+
+● I'll log this prompt and check that no personal data is in the files, then
+  commit in logical steps.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I made four commits on main. I didn't push them or tag m0:
+
+  d5b491f docs(ai-usage): record AI usage for planning and requirements
+  e13c072 docs: add requirements and runtime model
+  ef18da1 docs: add initial project roadmap
+  3c60ab0 chore: add .gitignore for build output and assignment brief
+
+  - Original design preserved: the roadmap commit keeps the AI's original
+    lock-based, in-process architecture. When we rewrite the roadmap, the change
+    from that design to yours will show up as its own commit.
+  - Personal data: I checked all committed files and found no email or
+    home-directory paths.
+  - Assignment PDF: it's excluded by .gitignore, so it isn't in the repo.
+  - Prompt log: I added this request as prompt #9 before committing.
+
+  Still to do in M0:
+  - Work through your review comments on docs/requirements.md.
+  - Rewrite the roadmap to match the new design.
+  - Export this conversation with /export into ai-usage/transcripts/, then
+    remove your email from the file before committing it.
+
+  After that I'll tag m0. Send your review comments when you're ready.
+
+❯ Review comments are below -
+
+  FR-10 : lets drop this. Not a real world requirement.
+  FR-12: Lets drop this feature as well.
+  I think 2 commands are enough for clients to get data - 1. SUBSCRIBE
+  instrument 2. SNAPSHOT instrument
+
+  9. Components and testability
+     BoundedMpscQueue<T>: Add unit test for block on empty as well.
+  14. Open questions for review
+  1. Yes lets keep this behavior that is flag it
+  2. yes lets keep the last value
+  3. For assignment purpose, lets conflate it. But question is when conflated
+  data is being published. Conflated data should be pulished in order on
+  publish queue once queue gets space.
+
+● I'll apply your review comments to the requirements doc. I'm keeping
+  requirement IDs stable and marking dropped ones as removed, so later
+  references and the review trail stay traceable.
+
+● Update(docs/requirements.md)
+  ⎿  Added 1 line, removed 1 line
+      18  - **Feed sources** play the role of vendor feeds (in production
+          , e.g. RFA over the network). Here a **feed simulator** process
+           serves synthetic quotes over loopback TCP.
+      19  - **Feed handlers** each own one source connection. They receiv
+          e, frame, parse and validate updates, then enqueue them.
+      20  - The **aggregator** is the only owner of all quote state. It k
+          eeps the latest quote per (source, instrument), works out the b
+          est bid and offer per instrument, and emits changes.
+      21 -- The **publisher** keeps the latest aggregated view and serves
+         - it to external clients over TCP (request/response and streamin
+         -g). It can also write the view to a file.                      
+      21 +- The **publisher** keeps the latest aggregated view and serves
+         + it to external clients over TCP, per instrument: a one-off `SN
+         +APSHOT` or a streaming `SUBSCRIBE`.                            
+      22 
+      23  ```mermaid
+      24  flowchart LR
+
+● Update(docs/requirements.md)
+  ⎿  Added 2 lines, removed 4 lines
+      38      PB[Publisher<br/>thread<br/>poll loop]
+      39      MAIN[main thread<br/>config · signals · lifecycle]
+      40    end
+      41 -  C1[client: SNAPSHOT / GET]                                   
+      42 -  C2[client: SUBSCRIBE]                                        
+      43 -  F[(snapshot file)]                                           
+      41 +  C1[client: SNAPSHOT instrument]                              
+      42 +  C2[client: SUBSCRIBE instrument]                             
+      43    S1 -- TCP lines --> FH1
+      44    S2 -- TCP lines --> FH2
+      45    S3 -- TCP lines --> FH3
+      46    FH1 & FH2 & FH3 --> MQ --> AG --> SQ --> PB
+      47    PB -- TCP :9000 --> C1
+      48    PB -- TCP :9000 --> C2
+      50 -  PB -. optional .-> F                                         
+      49  ```
+      50 
+      51  ---
+
+● Update(docs/requirements.md)
+  ⎿  Added 2 lines, removed 2 lines
+      76 
+      77  | Rule | Behaviour |
+      78  |---|---|
+      79 -| V-7 out-of-order | An update older than the stored quote for 
+         -the same (source, instrument) is dropped and counted. An equal 
+         -timestamp replaces the stored quote (last arrival wins). *This 
+         -is the optional extension; the hook is the timestamp check in `
+         -QuoteBook::apply`.* |                                          
+      79 +| V-7 out-of-order | An update older than the stored quote for 
+         +the same (source, instrument) is dropped and counted. An **equa
+         +l timestamp replaces the stored quote: the last value received 
+         +wins** (decided in review). *This is the optional extension; th
+         +e hook is the timestamp check in `QuoteBook::apply`.* |        
+      80 
+      81 -**Assumption:** the aggregated book may be **crossed across sou
+         -rces** (best bid from A > best offer from B). That is valid mar
+         -ket information: it is published as-is and flagged `crossed=1`.
+      81 +**Crossed book across sources (decided in review):** the aggreg
+         +ated book may be crossed across sources (best bid from A > best
+         + offer from B). That is valid market information: it is **publi
+         +shed as-is and flagged `crossed=1`**, not suppressed.          
+      82 
+      83  ### 2.3 Aggregation
+      84  | ID | Requirement |
+
+● Update(docs/requirements.md)
+  ⎿  Added 6 lines, removed 5 lines
+       91  ### 2.4 Publication and external access
+       92  | ID | Requirement |
+       93  |---|---|
+       94 -| FR-9 | The publisher listens on a configurable TCP port (def
+          -ault 9000) and supports several clients at once. |            
+       95 -| FR-10 | `SNAPSHOT` returns the latest aggregated view for al
+          -l instruments. `GET <instrument>` returns one instrument (or `
+          -ERR unknown`). |                                              
+       96 -| FR-11 | `SUBSCRIBE` sends a snapshot and then streams every 
+          -aggregated update. A **slow subscriber** whose output buffer g
+          -oes over its limit (default 1 MiB) is disconnected; it must ne
+          -ver slow down the aggregator. |                               
+       97 -| FR-12 | *(Optional)* `--snapshot-file <path>` writes the ful
+          -l view every *T* ms, atomically (write to a temp file, then re
+          -name). |                                                      
+       98 -| FR-13 | Counters (accepted, rejected per rule, stale, queue-
+          -full waits, conflated publishes, clients) are available throug
+          -h a `STATS` command. |                                        
+       94 +| FR-9 | The publisher listens on a configurable TCP port (def
+          +ault 9000) and supports several clients at once. A client can 
+          +use both commands, and can subscribe to several instruments on
+          + one connection. |                                            
+       95 +| FR-10 | ~~`SNAPSHOT` of all instruments and `GET <instrument
+          +>`~~ **Removed in review:** not a real-world requirement. It i
+          +s replaced by the per-instrument commands in FR-11 and FR-16. 
+          +|                                                             
+       96 +| FR-11 | `SUBSCRIBE <instrument>` sends the instrument's curr
+          +ent image (if there is one) and then streams every aggregated 
+          +update for it. Subscribing to an instrument that has not been 
+          +seen yet is allowed; data starts when the instrument first app
+          +ears. A **slow subscriber** whose output buffer goes over its 
+          +limit (default 1 MiB) is disconnected; it must never slow down
+          + the aggregator. |                                            
+       97 +| FR-12 | ~~Snapshot file~~ **Removed in review.** |          
+       98 +| FR-13 | Counters (accepted, rejected per rule, out-of-order,
+          + conflated, clients) are kept in `Stats` and printed by `main`
+          + at shutdown. They are not exposed through a client command, b
+          +ecause clients only have the two commands. |                  
+       99 +| FR-16 | `SNAPSHOT <instrument>` returns the instrument's lat
+          +est aggregated image once (`ERR unknown` if it has never been 
+          +seen). The connection stays open for more commands. |         
+      100 
+      101  ### 2.5 Lifecycle
+      102  | ID | Requirement |
+
+● Update(docs/requirements.md)  ⎿  Added 1 line, removed 1 line
+      124  |---|---|---|---|---|
+      125  | **main** | 1 | config, every component object, signal mask |
+            `sigwait()` for SIGINT/SIGTERM | A signal arrives → runs the
+           shutdown sequence (§7) and joins all threads |
+      126  | **FeedHandler** | 1 per source | its socket, receive buffer,
+            line parser | `poll()` on the socket (100 ms timeout so the s
+           top flag is checked); `push()` when the ingest queue is full |
+            It sees the stop flag, or main calls `shutdown(fd)` |
+      127 -| **Aggregator** | 1 | every `QuoteBook` (single owner, **no l
+          -ocks**), the dirty set, the sequence counter | `pop_batch()` w
+          -hile the ingest queue is empty | The ingest queue is **closed 
+          -and drained** |                                               
+      127 +| **Aggregator** | 1 | every `QuoteBook` (single owner, **no l
+          +ocks**), the **pending-publish queue** (§6.1) | `pop_batch()` 
+          +while the ingest queue is empty. If the pending-publish queue 
+          +is not empty, it waits with a 1 ms timeout instead, so the bac
+          +klog is flushed even when no ticks arrive | The ingest queue i
+          +s **closed and drained** and the pending-publish queue is empt
+          +y |                                                           
+      128  | **Publisher** | 1 | the listening socket, client sockets, ou
+           tput buffers, the latest-view cache | `poll()` on its sockets
+           (1 ms timeout, then drains the SPSC queue) | The aggregator ha
+           s finished, the SPSC queue is empty, and the final flush is do
+           ne |
+      129  | *(sim process)* | 1 per source | its listening socket | `acc
+           ept`, send pacing | SIGINT |
+      130 
+
+● Update(docs/requirements.md)
+  ⎿  Added 8 lines, removed 7 lines
+      148  - A text protocol is easy to debug (`nc localhost 7001`). A bi
+           nary fixed-size frame is the documented production alternative
+           .
+      149 
+      150  ### 5.2 Publisher protocol (client ↔ publisher)
+      151 -The client sends one command per line. Responses are lines.   
+      151 +The client sends one command per line. Responses are lines. On
+          +ly two commands exist.                                        
+      152 
+      153  ```
+      154 -> SNAPSHOT            < BBO,<seq>,<instr>,<bid>,<bid_src>,<off
+          -er>,<offer_src>,<crossed>,<ts_ns>  (one per instrument)       
+      155 -                      < END                                   
+      156 -> GET EURUSD          < BBO,...   |  ERR unknown              
+      157 -> SUBSCRIBE           < BBO,... (snapshot) < END < BBO,... (st
+          -ream, until disconnect)                                       
+      158 -> STATS               < STAT,<name>,<value> ... < END         
+      154 +> SNAPSHOT EURUSD     < BBO,<seq>,EURUSD,<bid>,<bid_src>,<offe
+          +r>,<offer_src>,<crossed>,<ts_ns>                              
+      155 +                      | ERR unknown EURUSD                    
+      156 +> SUBSCRIBE EURUSD    < OK SUBSCRIBE EURUSD                   
+      157 +                      < BBO,... (current image, if any)       
+      158 +                      < BBO,... (stream of updates, until disc
+          +onnect)                                                       
+      159 +> anything else       < ERR bad command                       
+      160  ```
+      160 -`seq` is the aggregator's sequence number for each update. It 
+          -increases monotonically, so a subscriber can detect gaps cause
+          -d by conflation.                                              
+      161 +`seq` is a **per-instrument** sequence number. The aggregator 
+          +increments it every time it computes a new best bid/offer for 
+          +the instrument. A subscriber sees `seq` increase in steps of 1
+          +, unless updates were conflated (§6.1); a gap means intermedia
+          +te values were replaced by later ones.                        
+      162 
+      163  ---
+      164 
+
+● Update(docs/requirements.md)
+  ⎿  Added 2 lines, removed 2 lines
+      171  | Element | `Quote { source, instrument, bid, offer, ts_ns, re
+           cv_ns }` | `BestQuoteUpdate { seq, instrument, bid, bid_src, o
+           ffer, offer_src, crossed, ts_ns, recv_ns }` |
+      172  | Capacity (default) | 65 536 | 16 384 (power of two) |
+      173  | Implementation | `std::deque`/ring + `std::mutex` + 2 `std::
+           condition_variable`s. Simple and obviously correct; contention
+            is low at the target rates. | Lock-free ring buffer: `std::at
+           omic<size_t>` head and tail, acquire/release ordering, cache-l
+           ine-padded indices. |
+      174 -| **When full** | The producer **blocks** (`push` waits on `no
+          -t_full`). The feed handler stops reading its socket, the kerne
+          -l TCP buffer fills, and **backpressure flows to the source**, 
+          -as with a real feed. | The aggregator **never blocks**. `try_p
+          -ush` fails, so the instrument is added to the aggregator's **d
+          -irty set**. After the next pop the aggregator re-sends only th
+          -e *latest* state of dirty instruments (**conflation**). Consum
+          -ers lose intermediate values, never the latest one. |         
+      175 -| When empty | The consumer waits on `not_empty`. `pop_batch(m
+          -ax=512)` drains several updates per wake-up. | The publisher s
+          -ees nothing on its 1 ms poll tick and services its sockets. | 
+      174 +| **When full** | The producer **blocks** (`push` waits on `no
+          +t_full`). The feed handler stops reading its socket, the kerne
+          +l TCP buffer fills, and **backpressure flows to the source**, 
+          +as with a real feed. | The aggregator **never blocks**. Update
+          +s that don't fit wait in the aggregator's **pending-publish qu
+          +eue** and are conflated per instrument, then **published in or
+          +der once the ring has space** (§6.1). |                       
+      175 +| When empty | The consumer **blocks** on `not_empty` until a 
+          +producer pushes or the queue is closed. `pop_batch(max=512)` d
+          +rains several updates per wake-up. | The publisher sees nothin
+          +g on its 1 ms poll tick and services its sockets. |           
+      176  | Close / shutdown | `close()`: later pushes fail, and `pop_ba
+           tch` returns the remaining items and then signals *closed*. |
+           The aggregator sets `done` (atomic, release) after its last pu
+           sh. The publisher exits when it sees `done` and an empty ring.
+            |
+      177 
+      178  **Why these choices:**
+
+● Update(docs/requirements.md)
+  ⎿  Added 14 lines
+      180  - **SPSC is lock-free:** with one producer and one consumer th
+           e algorithm is small and well understood, and it keeps the agg
+           regator's output path free of syscalls.
+      181  - **Different full policies:** blocking on input preserves eve
+           ry update and pushes back on the source. On output, freshness
+           matters more than completeness, so we conflate instead of stal
+           ling the aggregator.
+      182 
+      183 +### 6.1 Conflation and publish order (decided in review)      
+      184 +                                                              
+      185 +The aggregator owns a **pending-publish queue**: a FIFO of ins
+          +truments (`std::deque<InstrumentId>`) plus the latest pending 
+          +update for each instrument (`std::unordered_map<InstrumentId, 
+          +BestQuoteUpdate>`).                                           
+      186 +                                                              
+      187 +**Rules:**                                                    
+      188 +1. **Order is preserved.** Once anything is pending, new updat
+          +es **never overtake** it: they go through the pending queue to
+          +o, not straight to the ring. The publisher therefore receives 
+          +updates in the order the aggregator computed them, apart from 
+          +conflation.                                                   
+      189 +2. **Conflation keeps the slot.** If an instrument already has
+          + a pending update, the new update **replaces the value in plac
+          +e** and keeps the instrument's position in the FIFO. Moving it
+          + to the back would let a busy instrument be pushed back over a
+          +nd over and never published.                                  
+      190 +3. **When it is flushed:** the aggregator moves pending entrie
+          +s into the ring, from the front, for as long as `try_push` suc
+          +ceeds. It does this (a) before processing each ingest batch, (
+          +b) after each batch, and (c) on a 1 ms timeout when the ingest
+          + queue is idle but something is pending. Flushing stops at the
+          + first failed `try_push`, so order is kept.                   
+      191 +4. **Bounded:** at most one pending entry per instrument, so t
+          +he backlog never grows beyond the number of instruments.      
+      192 +5. **Visible:** each conflation increments `Stats::conflated`.
+          + Subscribers see it as a gap in the per-instrument `seq`.     
+      193 +6. **Shutdown:** the aggregator flushes the pending queue unti
+          +l it is empty (the publisher is still draining the ring at tha
+          +t point) before setting `done`.                               
+      194 +                                                              
+      195 +Example: the ring is full. Updates arrive in this order: EURUS
+          +D(seq 7), GBPUSD(seq 3), EURUSD(seq 8). The pending queue then
+          + holds [EURUSD→8, GBPUSD→3]. When space frees, the ring receiv
+          +es EURUSD seq 8, then GBPUSD seq 3. EURUSD seq 7 was conflated
+          + away.                                                        
+      196 +                                                              
+      197  ---
+      198 
+      199  ## 7. Clean shutdown sequence
+
+● Update(docs/requirements.md)
+  ⎿  Added 2 lines, removed 2 lines
+      211    FH-->>M: threads exit (join)
+      212    M->>IQ: close()
+      213    AG->>IQ: pop_batch drains remainder → closed
+      214 -  AG->>PQ: push final dirty instruments                       
+      214 +  AG->>PQ: flush pending-publish queue in order until empty   
+      215    AG-->>M: set done, thread exits (join)
+      216    PB->>PQ: drain until done && empty
+      217 -  PB->>PB: flush client buffers, write final snapshot file, cl
+          -ose sockets                                                   
+      217 +  PB->>PB: flush client buffers, close sockets                
+      218    PB-->>M: thread exits (join)
+      219    M->>M: print final stats, return 0
+      220  ```
+
+● Update(docs/requirements.md)
+  ⎿  Added 1 line, removed 1 line
+      233    participant AG as Aggregator thread
+      234    participant PQ as Publish SPSC queue
+      235    participant PB as Publisher thread
+      236 -  participant CL as Subscribed client                         
+      236 +  participant CL as Client subscribed to EURUSD               
+      237 
+      238    SIM->>FH: TCP "SRC_B,EURUSD,1.0842,1.0845,T0\n"
+      239    Note over FH: poll() readable → recv() into buffer<br/>stamp
+            recv_ns = T1
+
+● Update(docs/requirements.md)
+  ⎿  Added 1 line
+      245      FH->>IQ: push(Quote) — blocks if full (backpressure to TCP
+           )
+      246    end
+      247    IQ-->>AG: pop_batch() wakes (not_empty)
+      248 +  AG->>PQ: flush pending-publish queue first (in order, while 
+          +space)                                                        
+      249    AG->>AG: book = books[EURUSD] (create if new)
+      250    AG->>AG: V-7: ts ≥ stored ts for SRC_B? else drop
+      251    AG->>AG: store quote[SRC_B], recompute best bid/offer in O(s
+           ources)
+
+● Update(docs/requirements.md)
+  ⎿  Added 6 lines, removed 5 lines
+      252    alt best bid/offer unchanged
+      253      AG->>AG: done (nothing emitted)
+      254    else best changed
+      255 -    AG->>AG: ++seq, build BestQuoteUpdate                     
+      256 -    AG->>PQ: try_push(update)                                 
+      257 -    alt ring full                                             
+      258 -      AG->>AG: dirty.insert(EURUSD) — re-sent later as latest 
+          -state                                                         
+      255 +    AG->>AG: ++seq[EURUSD], build BestQuoteUpdate             
+      256 +    alt pending queue empty and ring has space                
+      257 +      AG->>PQ: try_push(update) succeeds                      
+      258 +    else pending not empty or ring full                       
+      259 +      AG->>AG: pending[EURUSD] = update (replace in place, kee
+          +p FIFO slot)                                                  
+      260      end
+      261    end
+      262    PQ-->>PB: poll tick drains ring
+      263    PB->>PB: cache[EURUSD] = update
+      263 -  PB->>CL: append "BBO,seq,EURUSD,..." to each subscriber buff
+          -er, send()                                                    
+      264 +  PB->>CL: append "BBO,seq,EURUSD,..." to buffers of EURUSD su
+          +bscribers, send()                                             
+      265    Note over PB,CL: slow client over buffer limit → disconnect
+           (FR-11)
+      266  ```
+      267 
+
+● Update(docs/requirements.md)
+  ⎿  Added 1 line, removed 1 line
+      265    Note over PB,CL: slow client over buffer limit → disconnect
+           (FR-11)
+      266  ```
+      267 
+      268 -**Worked example.** Book state for EURUSD before the tick: A 1
+          -.0841/1.0846, C 1.0840/1.0844, so the best bid is 1.0841 (A) a
+          -nd the best offer 1.0844 (C). Tick B 1.0842/1.0845 arrives. Th
+          -e new best bid is **1.0842 (B)**; the best offer is unchanged 
+          -at 1.0844 (C). The best changed, so one `BestQuoteUpdate` is e
+          -mitted with seq+1.                                            
+      268 +**Worked example.** Book state for EURUSD before the tick: A 1
+          +.0841/1.0846, C 1.0840/1.0844, so the best bid is 1.0841 (A) a
+          +nd the best offer 1.0844 (C). Tick B 1.0842/1.0845 arrives. Th
+          +e new best bid is **1.0842 (B)**; the best offer is unchanged 
+          +at 1.0844 (C). The best changed, so one `BestQuoteUpdate` is e
+          +mitted with EURUSD's seq+1.                                   
+      269 
+      270  ---
+      271 
+
+● Update(docs/requirements.md)
+  ⎿  Added 4 lines, removed 3 lines
+      276  | `Quote`, `BestQuoteUpdate` | value types | n/a |
+      277  | `LineParser`, `validate()` | pure functions | table-driven u
+           nit tests (every rule, every boundary) |
+      278  | `QuoteBook` | single-threaded class | unit tests: replace, b
+           est across sources, ties, crossed flag, out-of-order |
+      279 -| `BoundedMpscQueue<T>` | template | unit tests plus multi-pro
+          -ducer stress under TSAN (close/drain semantics, blocking when 
+          -full) |                                                       
+      279 +| `BoundedMpscQueue<T>` | template | unit tests: **blocking wh
+          +en empty** (the consumer stays blocked until a push, and is wo
+          +ken by a push or `close()`), blocking when full (the producer 
+          +is woken by a pop or `close()`), close/drain semantics; plus m
+          +ulti-producer stress under TSAN |                             
+      280  | `SpscRing<T>` | template | unit tests plus 1×1 stress under
+           TSAN (ordering, wrap-around, full/empty) |
+      281 -| `Aggregator` | thread plus core | tests drive its `process(b
+          -atch)` core directly with no threads; one threaded test with t
+          -he real queues |                                              
+      281 +| `PendingPublishQueue` | single-threaded class | unit tests: 
+          +FIFO order, replace in place keeps slot, at most one entry per
+          + instrument, flush stops at the first failed push |           
+      282 +| `Aggregator` | thread plus core | tests drive its `process(b
+          +atch)` core directly with no threads, including a tiny ring to
+          + force conflation and check publish order; one threaded test w
+          +ith the real queues |                                         
+      283  | `FeedHandler` | thread plus socket | integration test agains
+           t an in-test TCP server (socketpair or loopback) |
+      283 -| `Publisher` | thread plus sockets | integration test: connec
+          -t, `SNAPSHOT`/`GET`/`SUBSCRIBE`, slow-client disconnect |     
+      284 +| `Publisher` | thread plus sockets | integration test: `SNAPS
+          +HOT <instr>` (known/unknown), `SUBSCRIBE <instr>` (image then 
+          +stream, only the subscribed instrument), bad command, slow-cli
+          +ent disconnect |                                              
+      285  | `FeedSimulator` | library plus `mda_feed_sim` binary | seede
+           d random walk, configurable rate/instruments/invalid-ratio; us
+           ed by the end-to-end test |
+      286  | `Application` | wiring | end-to-end: start the simulator and
+            the app, subscribe, send SIGINT, check exit 0 and the final v
+           iew |
+      287 
+
+● Update(docs/requirements.md)
+  ⎿  Added 1 line, removed 2 lines
+      292  mda_feed_sim  --sources SRC_A:7001,SRC_B:7002,SRC_C:7003 --ins
+           truments EURUSD,GBPUSD,USDJPY
+      293                --rate 1000 --invalid-ratio 0.01 --seed 42
+      294  mda_aggregator --source SRC_A=127.0.0.1:7001 --source SRC_B=12
+           7.0.0.1:7002 ...
+      295 -              --listen 9000 [--snapshot-file view.csv --snapsh
+          -ot-ms 1000]                                                   
+      296 -              [--ingest-capacity 65536] [--publish-capacity 16
+          -384]                                                          
+      295 +              --listen 9000 [--ingest-capacity 65536] [--publi
+          +sh-capacity 16384]                                            
+      296  ```
+      297 
+      298  ---
+
+● Update(docs/requirements.md)
+  ⎿  Added 2 lines, removed 2 lines
+      302  |---|---|
+      303  | Out-of-order updates | V-7 in `QuoteBook::apply` (planned as
+            part of the core). |
+      304  | Stale quote expiry | An injected `IClock`, plus a TTL check
+           when the aggregator computes the best price. The aggregator wa
+           kes on a timer (`pop_batch` with a timeout) so expiry still ha
+           ppens when no updates arrive. |
+      305 -| Async consumers / backpressure | Already structural: SPSC co
+          -nflation and slow-client disconnect. Next steps: per-client co
+          -nflation, credit-based flow control. |                        
+      305 +| Async consumers / backpressure | Already structural: ordered
+          + conflation in front of the SPSC ring, and slow-client disconn
+          +ect. Next steps: per-client conflation instead of disconnect, 
+          +credit-based flow control. |                                  
+      306  | Benchmarking | `recv_ns` is carried end to end, so the publi
+           sher can histogram latency. A `bench/` target drives the simul
+           ator at full speed. |
+      307 -| Logging / monitoring | `Stats` counters exposed through `STA
+          -TS`. A logger interface can be added without touching the core
+          -. |                                                           
+      307 +| Logging / monitoring | `Stats` counters printed at shutdown.
+          + A logger interface, or a metrics endpoint separate from the c
+          +lient protocol, can be added without touching the core. |     
+      308  | Scaling | Shard instruments by hash across K aggregator thre
+           ads, each with its own MPSC and SPSC queues. The `QuoteBook` c
+           ode doesn't change. |
+      309 
+      310  ---
+
+● Update(docs/requirements.md)
+  ⎿  Added 11 lines, removed 5 lines
+      315  - Prices are `double`: we only compare them, never do arithmet
+           ic on them. Fixed-point ticks are the production alternative.
+      316  - Linux only (POSIX sockets, `poll`, `sigwait`).
+      317  - Strings in queue elements allocate memory. Fixed-size ids ar
+           e a later optimisation.
+      318 +- No `UNSUBSCRIBE`: a client stops a subscription by disconnec
+          +ting.                                                         
+      319 +- Conflated subscribers miss intermediate values. They always 
+          +get the latest one, and they can detect the gap through `seq`.
+      320 
+      321  ## 13. Effect on the time budget
+      320 -Real TCP transports in both directions add about 2–2.5 hours c
+          -ompared with the roadmap's in-process design, so the total mov
+          -es to about 10–11 hours. To stay near budget: the core comes f
+          -irst (M2–M4 need no sockets), the snapshot file (FR-12) and `S
+          -TATS` (FR-13) are dropped first if time runs short, and the ro
+          -admap milestones will be re-sequenced once this document is ap
+          -proved.                                                       
+      322 +Real TCP transports in both directions add about 2–2.5 hours c
+          +ompared with the roadmap's in-process design. Removing FR-10 a
+          +nd FR-12 saves a little of that, so the total is about 10 hour
+          +s. To stay near budget the core comes first (M2–M4 need no soc
+          +kets), and the roadmap milestones are re-sequenced to match th
+          +is document.                                                  
+      323 
+      322 -## 14. Open questions for review                              
+      323 -1. Is the cross-source crossed-book behaviour acceptable (publ
+          -ish and flag rather than suppress)?                           
+      324 -2. On equal timestamps from the same source, should the last a
+          -rrival win (current proposal) or should the update be rejected
+          -?                                                             
+      325 -3. Is conflation acceptable for `SUBSCRIBE` clients, or must e
+          -very change be delivered (which would need per-client queues)?
+      324 +## 14. Review decisions (resolved open questions)             
+      325 +| # | Question | Decision |                                   
+      326 +|---|---|---|                                                 
+      327 +| 1 | Crossed book across sources: suppress, or publish and fl
+          +ag? | **Publish and flag** (`crossed=1`). |                   
+      328 +| 2 | Equal timestamps from the same source: last arrival wins
+          +, or reject? | **Keep the last value** (last arrival wins). | 
+      329 +| 3 | Conflate for subscribers, or deliver every change? | **C
+          +onflate**, with **ordered publication once the ring has space*
+          +* (§6.1). |                                                   
+      330 +| — | Client commands | Only `SNAPSHOT <instrument>` and `SUBS
+          +CRIBE <instrument>`. All-instrument `SNAPSHOT`, `GET`, `STATS`
+          + and the snapshot file are removed (FR-10, FR-12). |          
+      331 +| — | MPSC tests | Must include **blocking when empty** (§9). 
+          +|                                                             
+
+● Next I'll check for leftover references to the removed features, and for
+  Mermaid-breaking characters.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● The doc is consistent and no Mermaid block contains a semicolon. I'm logging
+  your review now, along with my two refinements: per-instrument seq and
+  in-place replacement of conflated entries. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'll update the stale placeholder line in the review log, then rewrite the
+  roadmap to match the approved requirements.
+
+● Update(ai-usage/review-log.md)
+  ⎿  Added 1 line, removed 1 line
+      32  **AI input I accepted:** TCP rather than shared memory. Shared
+          memory would need a lock-free ring between processes plus clean
+          up when a process crashes, which is more risk for little gain a
+          t this size. Also accepted: different full-queue policies. The
+          ingest queue blocks when full, so backpressure reaches the sour
+          ce through TCP. The publish queue conflates instead of blocking
+          , so the aggregator never stalls.
+      33  **Cost:** about 2–2.5 extra hours (requirements §13). The roadm
+          ap is to be rewritten after my review of the requirements.
+      34 
+      35 -**Open concerns:** _my review comments on docs/requirements.md 
+         -are next_                                                      
+      35 +**Open concerns:** resolved in the review below. Note that the 
+         +output row above describes the first draft; the client commands
+         + were narrowed in that review (DD-9).                          
+      36 
+      37  ### Review of docs/requirements.md (prompt #10)
+      38 
+
+● Write(docs/roadmap.md)
+  ⎿  Added 61 lines, removed 84 lines
+        1  # Roadmap: Market Data Aggregation Service (C++ Team Lead take
+           -home)
+        2 
+        3  ## Context
+        4 -The assignment is in `assignment-doc/Home_Assessment.pdf`. It 
+          -asks for a small C++ app where several simulated sources concu
+          -rrently push quotes `{source, instrument, bid, offer, timestam
+          -p}`. The app keeps the latest valid quote per (source, instrum
+          -ent), works out the best bid (max) and best offer (min) per in
+          -strument, and lets consumers read that aggregated view.       
+        4 +The assignment asks for a small C++ app that receives simulate
+          +d quotes `{source, instrument, bid, offer, timestamp}` from se
+          +veral sources at once. It keeps the latest valid quote per (so
+          +urce, instrument), computes the best bid (max) and best offer 
+          +(min) per instrument, and makes that aggregated view available
+          + to consumers.                                                
+        5  - **Must have:** thread safety, RAII, clean shutdown, input va
+           lidation, automated tests.
+        6  - **Budget:** 8–10 hours, within 5 days.
+        7  - **The process is graded as heavily as the code:** incrementa
+           l commits (never squashed), design docs with a diagram, assump
+           tions and trade-offs, a time breakdown, and a **complete chron
+           ological AI-usage record** in `ai-usage/`.
+        8  - **The interview will cover:** randomly chosen commits, the A
+           I prompts and their outputs, peer review of changes, and adapt
+           ing the design to a new requirement.
+        9 
+       10 -**Decisions made:**                                           
+       11 -- C++17 + GoogleTest (pulled in with FetchContent).           
+       12 -- We work milestone by milestone: Claude implements a mileston
+          -e, the user reviews it, then we commit.                       
+       13 -- Optional extensions are deferred. The design must leave clea
+          -n seams so each one can be added cheaply later.               
+       10 +**Decisions** (details in [ai-usage/design-decisions.md](../ai
+          +-usage/design-decisions.md)):                                 
+       11 +- C++17 + GoogleTest, pulled in with FetchContent (DD-1).     
+       12 +- Optional extensions are deferred, but the design leaves a cl
+          +ear hook for each (DD-2).                                     
+       13 +- Work proceeds milestone by milestone: the AI implements a mi
+          +lestone, I review it, then we commit (DD-3).                  
+       14 +- **Architecture:** feed handlers → MPSC queue → one aggregato
+          +r thread → SPSC queue → publisher, over loopback TCP (DD-5 to 
+          +DD-7, DD-9, DD-10). This replaces the first roadmap's in-proce
+          +ss, lock-based design (DD-4).                                 
+       15 
+       15 -Repo state: an initial commit (README stub), empty `ai-usage/R
+          -EADME.md` and `ai-usage/review-log.md`, and the PDF. Remote: `
+          -github.com/alokshar79/market-data-aggregator`. Toolchain: GCC 
+          -15, Clang 21, CMake 4.2, Ninja, clang-tidy, clang-format. No v
+          -algrind, so we use the sanitizers instead.                    
+       16 +**Specification:** [docs/requirements.md](requirements.md) is 
+          +the single source of truth for behaviour, threads, queues and 
+          +protocols. This roadmap covers only *how and when* we build it
+          +.                                                             
+       17 
+       18 +Toolchain: GCC 15, Clang 21, CMake 4.2, Ninja, clang-tidy, cla
+          +ng-format. There is no valgrind, so we use the sanitizers inst
+          +ead.                                                          
+       19 +                                                              
+       20  ---
+       21 
+       22  ## 1. AI-usage recording protocol (applies to every milestone)
+       23 
+       21 -Files in `ai-usage/`:                                         
+       22 -                                                              
+       23 -| File | Content |                                            
+       24 +| File in `ai-usage/` | Content |                             
+       25  |---|---|
+       25 -| `README.md` | Tools and models used: Claude Code VS Code ext
+          -ension with Claude Opus 5.5 (`claude-opus-5-5`), plus any othe
+          -r tool the user uses (it must be logged manually). How the rec
+          -ording was done. **Recording limitations:** hidden system prom
+          -pts, subagent internals and tool-harness context are not inclu
+          -ded. How AI output was reviewed (link to review-log). |       
+       26 -| `prompt-log.md` | **Chronological record of every user promp
+          -t, verbatim**: #, date/time, milestone, prompt text, a one-lin
+          -e summary of the AI response, and the outcome (accepted / modi
+          -fied / rejected / abandoned). Includes corrective instructions
+          - and dead ends. |                                             
+       27 -| `review-log.md` | One section per milestone: what the AI pro
+          -duced, what the user checked (diff read, tests, sanitizers), w
+          -hat was changed or rejected, and why. |                       
+       28 -| `transcripts/` | Exported Claude Code session transcripts. E
+          -xported with Claude Code's `/export` command, then **checked b
+          -y hand for personal data** (email, local paths, account ids), 
+          -which is removed before committing. |                         
+       26 +| `README.md` | Tools and models, how the recording is done, r
+          +ecording limitations, how AI output is reviewed. |            
+       27 +| `prompt-log.md` | **Every prompt I give, word for word and i
+          +n order.** This includes answers to the AI's questions and com
+          +ments given when rejecting an edit. Each entry has a short res
+          +ponse summary and the outcome (accepted / modified / rejected 
+          +/ abandoned / failed). |                                      
+       28 +| `design-decisions.md` | Every design or process suggestion f
+          +rom the AI: the options it offered (word for word when offered
+          + as a choice), its recommendation and reasoning, my decision a
+          +nd why. Suggestions I overrode are recorded too. |            
+       29 +| `review-log.md` | One section per milestone: what the AI pro
+          +duced, how I checked it, and what I changed or rejected, and w
+          +hy. |                                                         
+       30 +| `transcripts/` | Full conversation, exported with Claude Cod
+          +e's `/export`. **I check it by hand for personal data** (email
+          +, local paths, account ids) and remove any before committing. 
+          +|                                                             
+       31 
+       32  **Checkpoint ritual at the end of every milestone:**
+       31 -1. Build and run all tests (plus the TSAN/ASAN preset from M4 
+          -onward). Everything must be green.                            
+       32 -2. The user reviews the diff. Any feedback becomes a recorded 
+          -prompt, and the fixes are applied.                            
+       33 -3. Append the milestone's prompts to `prompt-log.md` and a sec
+          -tion to `review-log.md`.                                      
+       34 -4. Export the transcript with `/export`, remove personal data,
+          - and save it to `ai-usage/transcripts/`.                      
+       35 -5. Update `docs/time-log.md` with the approximate time spent. 
+       36 -6. Commit the code in small logical commits, then make a separ
+          -ate `docs(ai-usage): record milestone N` commit. Tag `mN` so t
+          -he interviewers can find each stage.                          
+       33 +1. Build. Run all tests and, from M4 onward, the TSAN and ASAN
+          +/UBSAN presets. Everything must be green.                     
+       34 +2. I review the diff. My comments are logged as prompts, and t
+          +he fixes are applied.                                         
+       35 +3. Update the prompt log, the design decisions (for any new su
+          +ggestion or decision) and the review log.                     
+       36 +4. Update `docs/time-log.md` with approximate time spent.     
+       37 +5. Commit code in small logical commits, then a separate `docs
+          +(ai-usage): …` commit. Tag `mN`.                              
+       38 +6. Export the transcript with `/export`, remove personal data,
+          + and commit it to `ai-usage/transcripts/`. A transcript covers
+          + several milestones, so one export per working session is enou
+          +gh.                                                           
+       39 
+       38 -The commit style is Conventional Commits (`feat:`, `test:`, `b
+          -uild:`, `docs:`, `refactor:`, `fix:`). Never squash.          
+       40 +Commit style is Conventional Commits (`feat:`, `test:`, `build
+          +:`, `docs:`, `refactor:`, `fix:`). Never squash. Push only whe
+          +n I ask.                                                      
+       41 
+       42  ---
+       43 
+       42 -## 2. Target architecture (C++17)                             
+       44 +## 2. Code layout                                             
+       45 
+       46  ```
+       45 -include/mda/            src/                  apps/main.cpp   
+       46 -  types.hpp   Quote, BestQuote, SourceId, InstrumentId, Timest
+          -amp                                                           
+       47 -  validation.hpp/.cpp   validate(const Quote&) -> ValidationRe
+          -sult (enum of reasons)                                        
+       48 -  clock.hpp             IClock + SystemClock/ManualClock     <
+          -- seam: stale expiry, deterministic tests                     
+       49 -  update_sink.hpp       IUpdateSink { onUpdate(Quote) }      <
+          -- seam: insert a queue / backpressure later                   
+       50 -  quote_book.hpp/.cpp   per-instrument: map<source, Quote>, re
+          -compute best                                                  
+       51 -  aggregator.hpp/.cpp   implements IUpdateSink; map<instrument
+          -, Book>; snapshot API; stats                                  
+       52 -  listener.hpp          IAggregateListener::onBestChanged    <
+          -- seam: async consumers                                       
+       53 -  stats.hpp             atomic counters accepted/rejected-by-r
+          -eason <- seam: metrics/logging                                
+       54 -  simulated_source.hpp/.cpp  RAII thread, random-walk generato
+          -r, stop flag, joins in dtor                                   
+       55 -tests/  (GoogleTest)    docs/ (design.md, diagrams, time-log.m
+          -d, roadmap.md)                                                
+       47 +include/mda/ + src/                                           
+       48 +  core/      quote.hpp (Quote, BestQuoteUpdate), parser, valid
+          +ation, quote_book, pending_publish_queue, stats               
+       49 +  queue/     bounded_mpsc_queue.hpp, spsc_ring.hpp            
+          +(header-only templates)                                       
+       50 +  net/       fd.hpp (RAII fd), tcp.hpp/.cpp (listen/connect/po
+          +ll helpers), line_framer                                      
+       51 +  engine/    feed_handler, aggregator, publisher, application 
+          + (threads live here)                                          
+       52 +  sim/       feed_simulator                                   
+          + (library, used by binary + e2e test)                         
+       53 +apps/        mda_aggregator.cpp, mda_feed_sim.cpp             
+       54 +tests/       unit/ (core, queue), integration/ (net, engine), 
+          +e2e/                                                          
+       55 +docs/        requirements.md, design.md, roadmap.md, time-log.
+          +md                                                            
+       56  ```
+       57 +Dependency rule: `core` and `queue` have no I/O and no threads
+          + (requirements NFR-6). `net` knows nothing about the domain. O
+          +nly `engine` combines them.                                   
+       58 
+       58 -**Key design points (each will be documented with the alternat
+          -ives we considered):**                                        
+       59 -- **Validation (pure function).** Reject an update if:        
+       60 -  - the source or instrument id is empty;                     
+       61 -  - bid or offer is NaN, infinite or ≤ 0;                     
+       62 -  - bid > offer (a crossed quote from a single source). bid ==
+          - offer (locked) is allowed and documented;                    
+       63 -  - the timestamp is missing or zero.                         
+       64 -                                                              
+       65 -  Rejected updates are counted by reason and never touch state
+          -.                                                             
+       66 -- **Concurrency.**                                            
+       67 -  - The aggregator holds `std::shared_mutex` over the instrume
+          -nt map. Lookups take a shared lock; creating a new instrument 
+          -takes a unique lock.                                          
+       68 -  - Each `QuoteBook` has its own `std::mutex`, so different in
+          -struments update in parallel.                                 
+       69 -  - Books are held by `std::unique_ptr`, so their addresses st
+          -ay stable while the map grows.                                
+       70 -  - The best bid/offer is recomputed in O(sources) under the b
+          -ook lock. The source count is small, so this is simpler than a
+          -n ordered structure (trade-off documented).                   
+       71 -- **Consumer access.**                                        
+       72 -  - Pull API: `std::optional<BestQuote> getBest(instrument)` a
+          -nd `std::vector<BestQuote> snapshot()`. Both return copies, so
+          - no lock or reference escapes.                                
+       73 -  - Push seam: `IAggregateListener`, notified **outside** the 
+          -book lock. It is synchronous now, and an async queue adapter c
+          -an be added later.                                            
+       74 -- **Prices.** Stored as `double`, since we only compare them a
+          -nd do no arithmetic. Fixed-point ticks are documented as the p
+          -roduction alternative.                                        
+       75 -- **Shutdown.** `SimulatedSource` owns its `std::thread` (RAII
+          -):                                                            
+       76 -  - `stop()` sets an atomic flag and joins; the destructor cal
+          -ls `stop()`.                                                  
+       77 -  - The app handles SIGINT/SIGTERM through a signal-safe flag.
+       78 -  - Shutdown order: stop the sources, then the consumer/printe
+          -r thread, then print the final snapshot.                      
+       79 -- **How the optional extensions plug in later:**              
+       80 -  - **Out-of-order updates:** one timestamp comparison in `Quo
+          -teBook::apply`.                                               
+       81 -  - **Stale expiry:** use `IClock` and a TTL while computing t
+          -he best quote.                                                
+       82 -  - **Async consumers/backpressure:** a bounded-queue `IUpdate
+          -Sink` decorator, or a queued listener adapter.                
+       83 -  - **Benchmarking:** a separate `bench/` target.             
+       84 -  - **Logging/metrics:** extend `Stats` and add a logger inter
+          -face.                                                         
+       85 -                                                              
+       59  ---
+       60 
+       88 -## 3. Milestones (≈9h total)                                  
+       61 +## 3. Milestones (≈10 h total)                                
+       62 
+       90 -| # | Milestone | Main commits | Est. |                       
+       91 -|---|---|---|---|                                             
+       92 -| **M0** | Planning and AI-usage scaffolding: copy this roadma
+          -p to `docs/roadmap.md`; fill in the `ai-usage/README.md` skele
+          -ton; create `prompt-log.md` (starting with this session's prom
+          -pts); export the first transcript with `/export`; add `.gitign
+          -ore` (build dirs). **Recommendation:** do not commit the emplo
+          -yer's PDF; add it to `.gitignore`. | `docs: add roadmap`, `doc
+          -s(ai-usage): recording scaffolding` | 0.5h |                  
+       93 -| **M1** | Build skeleton: `CMakeLists.txt` (library `mda_core
+          -`, app `mda_app`, `mda_tests`); `CMakePresets.json` (debug, re
+          -lease, asan+ubsan, tsan); warnings `-Wall -Wextra -Wpedantic -
+          -Werror`; GoogleTest via FetchContent with `gtest_discover_test
+          -s`; `.clang-format`, `.clang-tidy`; one smoke test; README bui
+          -ld section. Optional: a GitHub Actions CI job (gcc+clang, tsan
+          -). | `build: cmake skeleton…`, `ci: …` | 0.75h |              
+       94 -| **M2** | Domain types and validation, with table-driven test
+          -s for every rule and the boundaries (NaN, inf, 0, negative, lo
+          -cked, crossed, empty ids). | `feat: quote types`, `feat: valid
+          -ation`, `test: …` | 1h |                                      
+       95 -| **M3** | `QuoteBook` + `Aggregator`, single-threaded: latest
+          - quote per source replaces the old one; best bid and best offe
+          -r may come from different sources; one or many sources; unknow
+          -n instrument → `nullopt`; rejected updates leave state unchang
+          -ed; `Stats` counters. | `feat: quote book`, `feat: aggregator`
+          -, `test: …` | 1.25h |                                         
+       96 -| **M4** | Concurrency: locking as above, snapshot API, listen
+          -er seam. Stress tests: N writer threads × M instruments with c
+          -oncurrent readers, checking invariants (best = max/min of the 
+          -final per-source quotes), run under the **TSAN** preset with n
+          -o races. | `feat: thread-safe aggregator`, `test: concurrent s
+          -tress` | 1.25h |                                              
+       97 -| **M5** | `SimulatedSource` (seeded RNG, configurable rate) +
+          - `apps/main.cpp`: CLI args (sources, instruments, duration), a
+          - periodic snapshot printer, SIGINT handling and clean shutdown
+          -. Tests: start/stop/destructor joins, repeated stop is safe, n
+          -o leaks under ASAN. | `feat: simulated source`, `feat: app`, `
+          -test: lifecycle` | 1.25h |                                    
+       98 -| **M6** | Documentation: `docs/design.md` (architecture, comp
+          -onents, data flow, concurrency model, decisions and alternativ
+          -es, assumptions/validation rules, limitations, production evol
+          -ution, how the optional extensions fit); Mermaid component and
+          - sequence diagrams; full README (prerequisites, build/run/test
+          -, presets). | `docs: design`, `docs: readme` | 1.5h |         
+       99 -| **M7** | Self-review: run `/code-review`, clang-tidy and bot
+          -h sanitizer presets; act on the findings and record which were
+          - accepted or rejected in review-log (this is good interview ma
+          -terial). | `refactor/fix: …` | 0.75h |                        
+      100 -| **M8** | *(Optional, only if within budget)* Extensions in p
+          -riority order: out-of-order + stale expiry → stats/logging → b
+          -enchmark → async consumers. Each comes with its own tests and 
+          -doc update. | per extension | ≤1.5h |                         
+      101 -| **M9** | Submission: finish `docs/time-log.md`; list any inc
+          -omplete items and next steps; do the final AI-usage export; **
+          -verify a fresh clone builds and tests pass**; tag `submission-
+          -final`; push; send the repo link and final commit hash to the 
+          -recruiter. | `docs: finalize`, tag | 0.5h |                   
+       63 +| # | Milestone | Main deliverables | Requirements | Est. |   
+       64 +|---|---|---|---|---|                                         
+       65 +| **M0** | Planning, requirements, AI-usage setup | roadmap, r
+          +equirements, `ai-usage/*`, `.gitignore`, first transcript expo
+          +rt | — | 1.0h (spent) |                                       
+       66 +| **M1** | Build skeleton | `CMakeLists.txt` (`mda_core` lib, 
+          +two apps, tests); `CMakePresets.json` (debug, release, asan+ub
+          +san, tsan); `-Wall -Wextra -Wpedantic -Werror`; GoogleTest via
+          + FetchContent with `gtest_discover_tests`; `.clang-format`, `.
+          +clang-tidy`; smoke test; README build section | NFR-1 | 0.5h |
+       67 +| **M2** | Domain types, line parser, validation | `Quote`, `B
+          +estQuoteUpdate`; parser using `std::from_chars` for integers a
+          +nd `strtod` for doubles (GCC supports `from_chars` for doubles
+          +, Clang's libc++ may not, so it is checked in M1); `validate()
+          +` for V-1 to V-6; table-driven tests for every rule and bounda
+          +ry | FR-2, FR-4, §2.2 | 1.0h |                                
+       68 +| **M3** | QuoteBook and PendingPublishQueue (single-threaded)
+          + | latest quote per source; best bid/offer with tie-breaks; cr
+          +ossed flag; V-7 (out-of-order rejected, equal timestamp: last 
+          +value wins); per-instrument `seq`; ordered conflation queue (F
+          +IFO, replace in place keeps the slot, flush stops at the first
+          + failure) | FR-5 to FR-8, §6.1 | 1.0h |                       
+       69 +| **M4** | Queues | `BoundedMpscQueue<T>`: blocking push/pop, 
+          +`pop_batch`, `close`; tests for **blocking when empty** and wh
+          +en full, waking on close, drain after close, N-producer stress
+          +. `SpscRing<T>`: lock-free with acquire/release; tests for wra
+          +p-around, full/empty, 1×1 ordering stress. All under **TSAN** 
+          +| §6 | 1.25h |                                                
+       70 +| **M5** | Aggregator engine | `Aggregator::process(batch)` co
+          +re, tested without threads (including a tiny ring that forces 
+          +conflation and a check of publish order); thread loop with `po
+          +p_batch` timeout while items are pending; shutdown drain (flus
+          +h pending, then set `done`); `Stats` | FR-7, NFR-4, §6.1, §7 |
+          + 1.0h |                                                       
+       71 +| **M6** | Network layer, feed handler, simulator | RAII `Fd`,
+          + TCP helpers, `LineFramer` (handles partial reads and lines ov
+          +er 256 bytes); `FeedHandler` thread (poll, parse, validate, pu
+          +sh, reconnect with backoff, V-3); `FeedSimulator` (seeded rand
+          +om walk, rate, invalid ratio) and the `mda_feed_sim` binary; i
+          +ntegration tests over loopback | FR-1 to FR-4, §5.1 | 1.5h |  
+       72 +| **M7** | Publisher | poll loop; command parser (`SNAPSHOT <i
+          +>`, `SUBSCRIBE <i>`, `ERR`); per-client subscription set and o
+          +utput buffer; slow-client disconnect; drains SPSC every 1 ms; 
+          +integration tests (known/unknown instrument, image then stream
+          +, only the subscribed instrument, bad command, slow client) | 
+          +FR-9, FR-11, FR-16, §5.2 | 1.25h |                            
+       73 +| **M8** | Application wiring and shutdown | CLI parsing and v
+          +alidation (FR-15); `Application` owns everything; signals bloc
+          +ked before any thread starts, then `sigwait`; ordered shutdown
+          + (§7); final stats printout; **end-to-end test**: sim + app + 
+          +subscriber, SIGINT, exit 0, final view correct | FR-13 to FR-1
+          +5, §7 | 1.0h |                                                
+       74 +| **M9** | Design documentation and README | `docs/design.md` 
+          +(architecture, components, concurrency model, decisions and al
+          +ternatives, limitations, production evolution, extension hooks
+          +; reuses the requirements diagrams); README with prerequisites
+          +, build/run/test, presets and an `nc` demo | brief §5–6 | 1.0h
+          + |                                                            
+       75 +| **M10** | Self-review | `/code-review`, clang-tidy, both san
+          +itizer presets, a fresh pass over the concurrency code; fixes,
+          + plus a record of accepted and rejected findings in review-log
+          + (interview material) | — | 0.5h |                            
+       76 +| **M11** | *(Optional, only within budget)* Extensions | prio
+          +rity order: stale-quote expiry (`IClock` + TTL) → latency hist
+          +ogram from `recv_ns` → benchmark target | §11 | ≤1.0h |       
+       77 +| **M12** | Submission | complete `docs/time-log.md`; list inc
+          +omplete items and next steps; final transcript export; **clean
+          + clone builds and passes tests**; tag `submission-final`; push
+          +; send the repo link and final commit hash | brief §8, §11 | 0
+          +.5h |                                                         
+       78 
+      103 -The user reviews each milestone before we commit, following th
+          -e checkpoint ritual in §1.                                    
+       79 +**Budget guard:** the core build (M1–M8) is about 8.5h. If it 
+          +runs over, these are cut first: M11 entirely, then the reconne
+          +ct backoff (FR-3) is reduced to a single retry. Every cut is d
+          +ocumented as a known limitation, as the brief requires.       
+       80 
+       81  ---
+       82 
+       83  ## 4. Verification
+      108 -- `cmake --preset debug && cmake --build --preset debug && cte
+          -st --preset debug`: every test passes.                        
+      109 -- `tsan` and `asan` presets: build and test with zero sanitize
+          -r reports (M4 onward).                                        
+      110 -- `./build/release/apps/mda_app --sources 4 --instruments 3 --
+          -duration 5`: prints changing best bid/offer snapshots; Ctrl-C 
+          -exits cleanly with exit code 0.                               
+      111 -- Final check: fresh `git clone` into a temp directory, then b
+          -uild and test following only the README.                      
+      112 -- `ai-usage/prompt-log.md` has an entry for every prompt in ev
+          -ery transcript. Spot-check that no email or personal data rema
+          -ins after redaction.                                          
+      113 -                                                              
+      114 -## 5. First actions after approval (M0)                       
+      115 -1. Create `docs/roadmap.md` (this plan), `.gitignore`, `ai-usa
+          -ge/README.md`, and `ai-usage/prompt-log.md` (entries #1–#2 fro
+          -m this session), plus the review-log template.                
+      116 -2. Export the current session with `/export` and remove person
+          -al data.                                                      
+      117 -3. The user reviews it; then we commit and tag `m0`.          
+       84 +- `cmake --preset debug && cmake --build --preset debug && cte
+          +st --preset debug`: all green.                                
+       85 +- `tsan` and `asan` presets: zero sanitizer reports.          
+       86 +- Manual demo:                                                
+       87 +  ```                                                         
+       88 +  ./build/release/apps/mda_feed_sim --sources SRC_A:7001,SRC_B
+          +:7002 --instruments EURUSD,GBPUSD --rate 100 &                
+       89 +  ./build/release/apps/mda_aggregator --source SRC_A=127.0.0.1
+          +:7001 --source SRC_B=127.0.0.1:7002 --listen 9000 &           
+       90 +  printf 'SNAPSHOT EURUSD\nSUBSCRIBE GBPUSD\n' | nc localhost 
+          +9000                                                          
+       91 +  kill -INT %2   # aggregator exits cleanly with code 0 and pr
+          +ints its stats                                                
+       92 +  ```                                                         
+       93 +- Clean `git clone` into a temp directory, then build and test
+          + following only the README.                                   
+       94 +- AI records: every prompt in the transcripts appears in `prom
+          +pt-log.md`. Spot-check that no personal data remains.         
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've applied all your review comments and rewritten the roadmap. Nothing is
+  committed yet.
+
+  Changes to docs/requirements.md
+  - Dropped FR-10 and FR-12. They're struck through and marked "removed in
+    review" rather than deleted, so the numbering doesn't shift and the change
+    stays visible.
+  - Two client commands only:
+    - SNAPSHOT <instrument> (new FR-16) returns that instrument's current best
+      bid/offer, or ERR unknown.
+    - SUBSCRIBE <instrument> (FR-11) sends the current image, then streams every
+      update.
+    - A client can subscribe to several instruments on one connection.
+  - Counters: STATS was no longer one of the commands, so the counters (FR-13)
+    are now printed at shutdown.
+  - MPSC test for blocking when the queue is empty: the consumer stays blocked
+    until a push, and is woken by a push or by close().
+  - Crossed book: published and flagged with crossed=1.
+  - Equal timestamps from the same source: the last value wins.
+  - Ordered conflation, new §6.1, with a worked example:
+    - When the publish queue is full, the aggregator keeps a pending queue in
+      FIFO order, holding the latest update per instrument.
+    - Once anything is pending, new updates never overtake it.
+    - If an instrument already has a pending update, the new one replaces it in
+      its existing slot. Moving it to the back could keep a busy instrument from
+      ever being published.
+    - Flushing happens before and after each ingest batch, and every 1 ms when
+      ingest is idle. It stops at the first failed push, so order is kept.
+    - The backlog holds at most one entry per instrument.
+  - Sequence numbers are now per instrument, a change I made on my own. With a
+    single global sequence, a client subscribed to one instrument would see gaps
+    from every other instrument's updates and couldn't tell when its own data
+    had been conflated.
+
+  Rewritten docs/roadmap.md
+  - The requirements doc is now the single specification; the roadmap only
+    covers how and when we build it.
+  - New code-layout section. The core logic and queue code do no I/O or
+    threading, which keeps them easy to unit-test.
+  - Milestones are re-sequenced to M0–M12, about 10 hours in total.
+  - If the core work runs over budget, the optional extensions go first, then
+    reconnect-with-backoff is reduced to a single retry.
+
+  Logs: your review is prompt #10 in the prompt log. Two new decision records
+  cover the protocol scope (DD-9) and the conflation ordering (DD-10), and the
+  review log has a matching section.
+
+  Once you're happy with these, I'll commit the requirements changes and the
+  roadmap rewrite as separate commits, then the logs. After that, run /export
+  and save the output to ai-usage/transcripts/, then remove your email from it.
+  Once that's committed, I'll tag m0 and we can start M1, the build setup.
+
+❯ lets commit it.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Three commits are in, with no personal data in the files, and I'll present the
+  next step as a plan for your approval now that planning mode is back on.
+  · summary
+
+● Updated plan  ⎿  /plan to preview
+
+● Approved Claude's plan
+  ⎿  Plan saved to: ~/.claude/plans/i-have-to-complete-jolly-meerkat-of-b1b4331d
+     -d2e8-40b1-bb38-085053328622.md · /plan to edit
+     Next step: close M0, then M1 (build skeleton)
+
+     Context
+
+     M0 is committed (requirements reviewed, roadmap rewritten, AI-usage records
+     up to prompt #11, HEAD 1b85f76). The full roadmap is docs/roadmap.md and
+     the specification is docs/requirements.md. What remains in M0 is the
+     transcript export and the m0 tag. M1 sets up the build skeleton that every
+     later milestone depends on.
+
+     Close M0
+
+     1. I run /export in Claude Code and save the result as
+        ai-usage/transcripts/session-01.md. Claude cannot run /export itself.
+     2. Claude checks the file for personal data (email addresses, /home/...
+        paths, account/org ids) and removes them. Claude then confirms that
+        every human prompt in it (#1–#11 plus this one) appears in
+        prompt-log.md.
+     3. Commit docs(ai-usage): add session 1 transcript, then git tag m0.
+
+     M1: build skeleton (≈0.5h)
+
+     Files to create:
+     - CMakeLists.txt (root): C++17 required, no compiler extensions; export
+       compile_commands; warning flags -Wall -Wextra -Wpedantic -Werror applied
+       through an interface target mda_warnings; option MDA_SANITIZER
+       (address+undefined | thread).
+     - CMakePresets.json: configure, build and test presets debug, release, asan
+       (ASan+UBSan), tsan. Ninja generator, build/<preset> output.
+     - src/CMakeLists.txt: static library mda_core (placeholder
+       src/core/version.cpp + include/mda/version.hpp).
+     - apps/CMakeLists.txt: placeholder mda_aggregator and mda_feed_sim mains
+       (print usage, exit 0).
+     - tests/CMakeLists.txt: GoogleTest v1.15.x via FetchContent (pinned tag),
+       mda_tests with gtest_discover_tests, tests/unit/smoke_test.cpp.
+     - Toolchain probe (roadmap M2 note): a compile check for std::from_chars
+       with doubles. If it is missing, M2 parses doubles with strtod.
+     - .clang-format (LLVM-based, 100 columns) and .clang-tidy (bugprone-,
+       concurrency-, modernize-, performance-, readability subset).
+     - README.md: prerequisites and the build/test commands.
+     - docs/time-log.md with M0 (≈1.0h) and M1 entries.
+
+     Commits: build: add CMake skeleton with presets and warnings, test: add
+     GoogleTest via FetchContent and smoke test, chore: add clang-format and
+     clang-tidy config, docs: add build instructions to README, then
+     docs(ai-usage): record M1. Tag m1 after my review.
+
+     Verification
+
+     - cmake --preset debug && cmake --build --preset debug && ctest --preset
+       debug passes with GCC.
+     - The same with CXX=clang++ (warnings clean on both compilers).
+     - The asan and tsan presets configure, build and run the smoke test.
+     - clang-format --dry-run --Werror on all sources passes.
+
+● The plan is approved. Closing M0 is waiting on your /export, so I'll start M1
+  in the meantime. The two don't depend on each other.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The version string is hard-coded in two places, so I'll take it from CMake's
+  PROJECT_VERSION instead. Then I'll add the presets and tests.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Configure succeeded. The GoogleTest download matched its pinned SHA-256 and
+  the from_chars probe passed on GCC. Next I'll build and test all four
+  configurations, plus Clang.
+
+  Ran 1 shell command (ctrl+o to expand)

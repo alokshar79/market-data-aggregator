@@ -17,7 +17,7 @@ No other AI tools have been used so far. If any are used later, they will be add
 | [prompt-log.md](prompt-log.md) | Every prompt and follow-up instruction I gave, word for word and in order, with a short summary of each AI response and what happened to it (accepted, modified, rejected or abandoned). |
 | [design-decisions.md](design-decisions.md) | Every design or process suggestion the AI made: the options it offered (word for word where offered as a choice), its recommendation and reasoning, what I decided and why. Includes the suggestions I overrode. |
 | [review-log.md](review-log.md) | For each milestone: what the AI produced, how I checked it, and what I changed or rejected, and why. |
-| [transcripts/](transcripts/) | Full conversation transcripts, exported with Claude Code's `/export` command at the end of each milestone. Personal data is removed before they are committed. |
+| [transcripts/](transcripts/) | Full conversation transcripts, exported with Claude Code's `/export` command (plain text) at the end of each milestone. Personal data is removed before they are committed. |
 
 ## How the recording is done
 
@@ -31,6 +31,8 @@ No other AI tools have been used so far. If any are used later, they will be add
 - A tool action stopped by the AI tool's own safety system leaves no output in the transcript. Where that happened, the prompt log says so.
 - An interrupted step, such as a cancelled approval dialog, appears only as an error line.
 - Large tool outputs in the transcripts may be cut short, and binary content (such as the assignment PDF the AI read) is left out.
+- `/export` collapses tool calls into one-line summaries ("Ran 1 shell command (ctrl+o to expand)"). The exact commands, file contents and outputs are therefore **not** in the transcripts. What they produced can be seen in the commits, and anything notable is described in the prompt log.
+- `/export` writes the whole session so far. A transcript exported in the middle of a session is a snapshot: `session-01.txt` stops at the start of M1, and the next export will include it.
 
 ## How AI output is reviewed
 

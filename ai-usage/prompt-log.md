@@ -87,3 +87,9 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** checked the files for personal data, then made three commits: the requirements review changes, the roadmap rewrite, and the AI-usage records. No push and no tag yet: the transcript export is still pending.
 **Outcome:** accepted.
+
+### #12 — 2026-12-12 — Approved the plan to close M0 and start M1
+(Given by approving the AI's plan in Claude Code's plan-approval dialog, not as typed text.) The plan: I export the transcript with `/export`; the AI checks it for personal data, commits it and tags `m0`; then the M1 build skeleton (CMake, presets, GoogleTest, clang-format/clang-tidy, README, time log).
+
+**AI response:** started M1 while waiting for the export. When the export file appeared, it checked the file: no emails, home paths or account ids, and my name only in the repository URL. It confirmed that prompts #1–#11 are all in the transcript, moved it to `ai-usage/transcripts/session-01.txt`, recorded the `/export` limitations in the README, committed, and tagged `m0`.
+**Outcome:** accepted.
