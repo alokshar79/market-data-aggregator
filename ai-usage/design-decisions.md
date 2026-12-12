@@ -1,0 +1,126 @@
+# Design decisions: AI proposals and my decisions
+
+This file records every design or process suggestion the AI made, what I decided, and why. It complements [prompt-log.md](prompt-log.md), which holds what I asked, and [review-log.md](review-log.md), which records how I checked the output.
+
+Each entry has the same parts:
+- **Context**
+- **Options as the AI presented them** (word for word where they were offered as a choice)
+- **AI recommendation and reasoning**
+- **My decision and reasoning**
+- **Where it is reflected**
+
+---
+
+## DD-1: C++ standard and test framework (prompt #1 → #2)
+
+**Context:** the brief requires C++17 or later and lets us choose the libraries.
+
+| Option offered by the AI | AI's description |
+|---|---|
+| C++20 + GoogleTest *(AI recommended)* | "C++20 (std::jthread/stop_token make clean shutdown easy, plus concepts and std::span). GoogleTest is pulled in with CMake FetchContent, so there's nothing to install." |
+| C++17 + GoogleTest | "Most conservative choice, exactly the minimum the brief allows. Shutdown has to be written by hand with std::thread and atomics." |
+| C++20 + Catch2 | "Same as the first option, but Catch2 v3 instead of GoogleTest." |
+
+**AI recommendation:** C++20, mainly for `std::jthread` and `std::stop_token`, which make cooperative shutdown easier.
+**My decision:** **C++17 + GoogleTest.** It is the baseline the brief names and the most widely deployed standard in production trading codebases. Writing thread lifetime and shutdown by hand (`std::thread`, atomics, condition variables) also shows the underlying technique directly.
+**Reflected in:** roadmap, and requirements NFR-1.
+
+---
+
+## DD-2: Optional extensions (prompt #1 → #2)
+
+**Options offered (several could be chosen):**
+- Out-of-order + stale expiry: "Reject updates older than the stored quote's timestamp, and exclude quotes older than a configurable TTL. Cheap, and it fits naturally into the core."
+- Async consumers/backpressure: "Subscriber callbacks fed through bounded queues with a drop/coalesce policy. Medium effort."
+- Benchmark: "A small throughput/latency benchmark executable (plain chrono, or Google Benchmark)."
+- Logging/metrics: "Minimal counters (accepted/rejected/stale) and a lightweight logger. Low effort."
+
+**My decision:** none chosen yet. *"We will pick optional later if time permits, but our apporach should be like we can accomodate these reqs easily later."*
+**Effect:** the design must leave a clear extension point for each one (requirements §11).
+
+---
+
+## DD-3: Way of working (prompt #1 → #2)
+
+| Option offered by the AI | AI's description |
+|---|---|
+| Milestone-by-milestone *(AI recommended)* | "I implement one milestone at a time. You review it, and we commit only after your approval. That gives real review records for the AI-usage log." |
+| You drive, I assist | "You write most of the code. I review, debug and write tests or docs when you ask." |
+| I implement all, you review at end | "Fastest, but it gives a weaker review trail and less ownership evidence." |
+
+**My decision:** milestone-by-milestone, as recommended.
+**Reflected in:** the roadmap's checkpoint ritual (§1).
+
+---
+
+## DD-4: Initial architecture proposed by the AI (prompt #1) — *later replaced, see DD-5*
+
+The AI's first roadmap (`docs/roadmap.md` §2, as first committed) proposed:
+- **Sources:** `SimulatedSource` objects inside the app, each owning a `std::thread` that produces a random walk and calls the aggregator directly through an `IUpdateSink` interface.
+- **Aggregator state:** a `std::shared_mutex` over the instrument map (shared lock for lookup, unique lock to add an instrument). Each `QuoteBook` has its own `std::mutex` so different instruments update in parallel. Books are held by `unique_ptr` so their addresses stay stable.
+- **Best price:** recomputed in O(sources) under the book lock.
+- **Consumer access:** pull API (`getBest(instrument)`, `snapshot()`) returning copies, plus a synchronous `IAggregateListener` hook called outside the lock.
+- **Shutdown:** an atomic stop flag and join in each source's destructor. A signal-safe flag in `main`.
+- **Queues:** none. An ingest queue was only an extension point (an `IUpdateSink` decorator).
+
+**AI's reasoning:** this is the simplest design that meets the brief. Few moving parts, low latency, and lock scope limited to one instrument.
+
+---
+
+## DD-5: Threading and queue model (prompt #4 → #5) — **overrides DD-4**
+
+**Context:** when asked to write the requirements doc "with details of threads, queues", the AI pointed out that the roadmap had no ingest queue and asked which model the doc should describe.
+
+| Option offered by the AI | AI's description | Sketch offered |
+|---|---|---|
+| Single aggregator thread *(AI recommended)* | "Each source thread pushes into one bounded MPSC queue. A single aggregator thread owns all state and needs no locks. Consumers read published snapshots, or get updates through per-consumer bounded queues. This makes the queues and backpressure explicit, and it makes the one-tick path easy to draw and reason about." | `Sources → [bounded ingest queue] → Aggregator thread (owns books, no locks) → snapshot (shared_ptr swap) ← pull readers; → [per-consumer queue] → consumer threads` |
+| Direct calls + per-instrument locks | "This is the roadmap's current design. Source threads call aggregator.onUpdate() directly under per-instrument mutexes. There is no ingest queue, but one can be added later as a decorator. Lowest latency and least code, but contention is spread across locks and there is no backpressure." | `Sources → Aggregator.onUpdate() shared_mutex(map) + mutex(per instrument) → getBest()/snapshot() ← readers (copies)` |
+| Sharded aggregator threads | "Each instrument is hashed to one of K worker threads, and each worker has its own queue. It scales better but adds more complexity than the brief calls for." | `Sources → hash(instrument) → [q0..qK] → worker0..workerK → per-shard snapshots` |
+
+**My decision (my own design, building on the AI's recommended option):**
+- Model it on a **real aggregator**. Replace the in-app source threads with **feed-handler ("consumer") threads** that read from an external transport, the role RFA over the network plays in production.
+- Use the simplest transport, such as shared memory or TCP.
+- Feed handlers push into an **MPSC** queue.
+- **Only one aggregator thread**, because aggregation is light work.
+- The aggregator pushes into an **SPSC** queue that a **publisher thread** reads. The publisher makes the data available outside the application over TCP, a file, or something similarly simple.
+
+**Why I overrode DD-4:** the in-process design satisfied the brief but hid the most interesting engineering questions: queue choice, backpressure, thread ownership and the shutdown order between stages. Making them explicit is closer to production and easier to discuss in review.
+
+---
+
+## DD-6: Transport (follows DD-5)
+
+**Options:** shared memory or TCP, both suggested by me.
+**AI recommendation (accepted): TCP on loopback, for both input and output.** The AI's reasoning:
+- Shared memory needs a lock-free ring between processes plus cleanup when a process crashes, which is more risk for little gain at this size.
+- TCP gives natural backpressure: when the reader stops reading, the kernel buffer fills and the sender slows down.
+- TCP matches how real feeds arrive, and it can be checked by hand with `nc`.
+
+**Trade-off recorded:** about 2–2.5 extra hours of effort (requirements §13).
+**Reflected in:** requirements §1 and §5.
+
+---
+
+## DD-7: Queue implementations and full-queue policies (follows DD-5)
+
+The AI proposed these; I accepted them, subject to my review comments on requirements.md.
+
+| | Ingest (MPSC) | Publish (SPSC) |
+|---|---|---|
+| Implementation | mutex + two condition variables, batch pop | lock-free ring, acquire/release atomics |
+| When full | **block** the producer, so backpressure reaches the source over TCP | **never block** the aggregator: mark the instrument dirty and later re-send only its latest state (**conflation**) |
+
+**AI's reasoning:**
+- A lock-free MPSC queue is hard to get right. A mutex queue with batch pop is easy to review and fast enough.
+- SPSC is the one lock-free structure that is small and well understood.
+- On input, completeness matters, so the producer blocks. On output, freshness matters more than completeness, so updates are conflated.
+
+**Alternatives listed:** a lock-free MPSC behind the same interface, and per-client queues if every change must be delivered (requirements §14, question 3).
+
+---
+
+## DD-8: Recording AI transcripts (prompt #4)
+
+**AI's first approach:** a Python script (`tools/export_transcript.py`) to convert Claude Code's `.jsonl` session files into Markdown and redact personal data (the user's e-mail appears in context the tool injects automatically).
+**What happened:** the AI tool's safety system stopped the file write, so no script was created.
+**Replacement (accepted):** export each session with Claude Code's built-in `/export` command at every milestone, then check and redact by hand. This limitation is disclosed in [README.md](README.md).

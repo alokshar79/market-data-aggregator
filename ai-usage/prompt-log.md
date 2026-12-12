@@ -1,0 +1,64 @@
+# Prompt log
+
+Every prompt and follow-up instruction given to the AI, in order and word for word. Tool: Claude Code with Claude Opus 5.5. Times are UTC.
+
+Outcome values: **accepted** (used as produced), **modified** (used after changes), **rejected**, **abandoned**, **failed** (the tool did not complete it).
+
+---
+
+### #1 — 2026-12-11 12:50 — M0 planning
+> I have to complete assignment under assignment-doc folder. First go through that doc and lets prepare the plan how we are going to do it. It has some instruction to record AI conversations and code at some milestones etc. Incorporate all those instructions in plan or road-map how we are going to complete it. Lets start with that first and prepare the plan.
+
+**AI response:** Read the assignment PDF and the empty repo files and checked the installed toolchain. Asked three clarifying questions ([DD-1](design-decisions.md#dd-1-c-standard-and-test-framework-prompt-1--2)–[DD-3](design-decisions.md#dd-3-way-of-working-prompt-1--2)), then wrote a roadmap ([DD-4](design-decisions.md#dd-4-initial-architecture-proposed-by-the-ai-prompt-1--later-replaced-see-dd-5) has its architecture): an AI-usage recording protocol, the target architecture, milestones M0–M9 with time estimates, and verification steps.
+**Outcome:** accepted. The request to approve the plan was interrupted (the approval dialog was cancelled). The plan was later saved by #3.
+
+### #2 — 2026-12-11 — M0 planning (answers to the AI's clarifying questions)
+> Q: Which C++ standard and test framework should the project use? → **C++17 + GoogleTest**
+> Q: Which optional extensions should we actually implement? → **"We will pick optional later if time permits, but our apporach should be like we can accomodate these reqs easily later."**
+> Q: How do you want us to split the work? → **Milestone-by-milestone (Recommended)**
+
+**AI response:** Changed the plan to use C++17, put off the optional extensions while keeping clear extension points for them, and added a review step before every commit.
+**Outcome:** accepted. The AI had recommended C++20; I chose C++17.
+
+### #3 — 2026-12-12 12:39 — M0
+> Save the roadmap plan you just created to docs/roadmap.md in this repo. Don't change anything else.
+
+**AI response:** Copied the plan to `docs/roadmap.md` unchanged.
+**Outcome:** accepted.
+
+### #4 — 2026-12-12 14:15 — M0 + requirements doc
+> Okay lets do the M0. Then I want to build requirement doc with details of threads, queues, one tick end to end diagram.
+
+**AI response:** Looked at the format of the Claude Code transcript files. Tried to write a script that converts transcripts to Markdown and removes personal data; the AI tool's safety system stopped that write, so no script was created. Switched to exporting with Claude Code's `/export` command and checking the output by hand. Wrote `.gitignore`, this prompt log, `ai-usage/README.md` and the review-log template.
+**Outcome:** partly failed (the export script). The rest is pending my review.
+
+### #5 — 2026-12-12 — Requirements: threading model (my answer to the AI's question)
+The AI asked which threading/queue model the requirements doc should describe. The options it offered, with its recommendation, are in [DD-5](design-decisions.md#dd-5-threading-and-queue-model-prompt-4--5--overrides-dd-4). My answer:
+> Lets design application which is closest to real aggregator. So lets replace source thread by consumer threads. These consumer threads should consume data from somewhere. In real world it would be using RFA and consuming data over network. but in this example app we need to consume data in some simplest way possible. Like over shared memory or tcp/ip connection. Then these consumer should dump data in MPSC consumer. Lets have only one aggregator thread at the moment as aggregation is light work. Then lets dump aggreated data in publisher SPSC queue. where Publisher thread consumes data from and publish over some TCP/IP connection or dump into file, or any other simple way so that this data can be requested from outside of this application.
+
+**AI response:** recommended TCP on loopback over shared memory ([DD-6](design-decisions.md#dd-6-transport-follows-dd-5)) and proposed queue implementations and full-queue policies ([DD-7](design-decisions.md#dd-7-queue-implementations-and-full-queue-policies-follows-dd-5)). Wrote `docs/requirements.md`.
+**Outcome:** modified. **My design overrides the roadmap's original architecture** ([DD-4](design-decisions.md#dd-4-initial-architecture-proposed-by-the-ai-prompt-1--later-replaced-see-dd-5) → DD-5). The first version of the write was rejected because of a diagram error (#6).
+
+### #6 — 2026-12-12 — Requirements: diagram fix (correction, given when rejecting the write)
+> Section 8 is broken. Error is appearing - Parse error on line 23:
+
+**AI response:** found the cause: a `;` in the message text on line 23 of the Mermaid sequence diagram (Mermaid treats `;` as a statement separator). Replaced it with a comma and checked the other diagrams for the same problem.
+**Outcome:** accepted.
+
+### #7 — 2026-12-12 — Requirements: approve the write and record the decision (given when rejecting the second write)
+> Yes write it requirements.md file. I have few review comments. Lets work on those and the rewrite road map file. The overriding design choice decision should be recorded in our logs as per requirement set in assignment.
+
+**AI response:** wrote `docs/requirements.md` and recorded the design change in review-log (M0, "Design change").
+**Outcome:** accepted.
+
+### #8 — 2026-12-12 — Logging: record the AI's suggestions in detail (correction, given when rejecting a prompt-log edit)
+> Does your design suggestions are recorded somewhere. The one liner brief included in prompt log does not give enough insight what were these.
+
+**AI response:** agreed that the one-line summaries were not enough. Created [design-decisions.md](design-decisions.md), which records for each decision (DD-1 to DD-8) the options the AI presented (word for word where offered as a choice), its recommendation and reasoning, my decision and reasoning, and where it is reflected. The prompt-log entries now link to it.
+**Outcome:** accepted.
+
+### #9 — 2026-12-12 — Commit the current state
+> sure lets commit it.
+
+**AI response:** checked the files for personal data, then committed in four logical commits: `.gitignore`, the original roadmap, the requirements doc, and the AI-usage records. Nothing was pushed, and the `m0` tag is held back until the roadmap has been rewritten.
+**Outcome:** accepted.
