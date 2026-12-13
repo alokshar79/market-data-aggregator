@@ -15,6 +15,7 @@ What we have learned while building this project, collected over the milestones 
 - [M0] **The two queues are full in different ways.** When the ingest queue is full the producer blocks, so backpressure travels back to the source through TCP and no update is lost. The publish side must never block the aggregator, so it conflates instead (requirements §6; DD-7).
 - [M0] **Conflation has to preserve order.** An unordered "dirty set" loses publish order. The pending-publish queue is a FIFO in which new updates never overtake older ones, and a conflated update replaces the old value **in its existing slot**. Moving it to the back could keep a busy instrument from ever being published (requirements §6.1; DD-10).
 - [M0] **Sequence numbers must match what a subscriber sees.** Clients subscribe per instrument, so `seq` is per instrument. A global `seq` would show gaps from other instruments' updates and hide real conflation gaps (DD-10).
+- [M3] **Decouple the pending-publish queue from the ring with a `bool try_push(T&)` callable.** The callee may move from the update only when it returns true. The queue needs no ring type, so M3 tests it with a fake ring and M4 can plug in the SPSC ring unchanged (`include/mda/core/pending_publish_queue.hpp`).
 - [M0] **Keep the core free of I/O and threads.** `core` and `queue` do no I/O and start no threads, so the hard logic can be unit-tested without sockets or timing (NFR-6, roadmap §2).
 
 ## Domain (market data aggregation)
@@ -22,6 +23,9 @@ What we have learned while building this project, collected over the milestones 
 - [M0] **A locked quote (bid == offer) is valid** (V-5).
 - [M0] **For equal timestamps from the same source, the last value wins.** Older timestamps are dropped as out-of-order (V-7).
 - [M0] **Feed handlers check that a source is who it claims to be (V-3).** The source id in each message must match the connection's configured source, so one feed cannot overwrite another's quotes.
+- [M3] **On a price tie, the holder keeps the best.** Only a strictly better price takes it. When the holder moves away and several sources tie, the first source seen for the instrument wins. Only the best price matters, so no timestamp priority. The named source can differ between runs (it depends on arrival order across threads), so end-to-end tests must check prices, not sources (FR-6, DD-16).
+- [M3] **If a field is published, a change to it must trigger an update.** `bid_src`/`offer_src` are part of the image, so FR-7 checks source as well as price. With the DD-16 tie rule the source can change at an unchanged price (DD-18).
+- [M3] **An aggregated update takes its timestamps from the quote that triggered it.** Taking the later timestamp of the two best quotes goes backwards when the trigger leaves the best and the best falls back to older quotes (DD-15).
 - [M0] **Real client protocols are per instrument.** "Snapshot everything" and file dumps are not realistic, so clients get only `SNAPSHOT <instr>` and `SUBSCRIBE <instr>` (DD-9).
 
 ## C++ and code
@@ -32,6 +36,8 @@ What we have learned while building this project, collected over the milestones 
   - It is locale-independent.
   - `strtod` differs on every one of these points, and a fallback would have needed extra code and a second test path to match.
   - `nan`, `inf` and `infinity` still parse, so V-4 counts them, not V-1.
+- [M3] **Capture the "before" state before you mutate.** `QuoteBook::apply` first read the old best prices after storing the new quote. When the stored quote belongs to the current holder, the "old" price is already the new one and a change is missed. The AI found this while writing the code. A mutation run showed which test rows catch it (`src/core/quote_book.cpp`).
+- [M3] **GCC's `-Wextra` warns on partial aggregate initialisation** (`T{x}` with members left out, `-Wmissing-field-initializers`), even when they have default initialisers. In tests, use a small helper or constructor instead.
 - [M1] **Apply `-Werror` through the `mda_warnings` interface target, never globally.** A global flag would break third-party code such as GoogleTest.
 
 ## Unit tests
@@ -39,6 +45,8 @@ What we have learned while building this project, collected over the milestones 
 - [M0] **Force conflation with a tiny ring.** Give the aggregator core a ring of capacity 1–2 to drive conflation and check publish order deterministically, with no threads (requirements §9).
 - [M2] **Use named table rows.** Give each `TEST_P` case a `name` field and pass a name generator to `INSTANTIATE_TEST_SUITE_P`. Then ctest shows `Table/ValidateTest.ReportsFirstBrokenRule/NanBidWithHigherOffer` instead of `/37`, and a failing rule is obvious (`tests/unit/core/`).
 - [M2] **Test the order rules are checked in, not just each rule.** Rows that break two rules at once check which one is reported. NaN bid with a lower offer must report V-4, not pass V-5, because NaN comparisons are always false (`src/core/validation.cpp`).
+- [M3] **Scenario tables for stateful classes.** Each row is a named sequence of steps with the expected result per step. The step checker also asserts invariants on every step, for example that `seq` does not move without an update and that timestamps come from the trigger. Every row then tests more than its headline rule (`tests/unit/core/quote_book_test.cpp`).
+- [M3] **Check that the tests catch the rule, not just that they pass.** Temporarily break the rule (for example `>=` instead of `>` for ties) and see which rows fail. It is cheap for core logic, and it found that the tie rows really test stickiness.
 - [M1] **Concurrency tests must also pass under the `tsan` preset.** Passing under debug alone says little about races.
 
 ## Tooling and process
@@ -53,4 +61,6 @@ What we have learned while building this project, collected over the milestones 
 - [M2] **clang-tidy and GoogleTest assertions.**
   - `bugprone-unchecked-optional-access` does not treat `ASSERT_TRUE(opt.has_value())` as a check, and it flags `.value()` too. In tests, copy the value out once with `value_or(...)` after the assert.
   - Complex `TEST_P` bodies hit the cognitive-complexity limit because the macros expand. Move the comparison into a helper that returns `::testing::AssertionResult` (`tests/unit/core/parser_test.cpp`).
+- [M3] **Take open questions one at a time, and ask for the reasoning.** Asking the AI to explain a recommendation more (#29, #32) exposed a wrong analogy behind it ("an amend loses queue priority") and led to a better option, then to a simpler decision by the user (DD-16).
+- [M3] **When a requirement's wording changes, keep the ID, strike through the old text and mark it "changed in review"** (FR-6). The history then shows what changed and why.
 - [M1] **Pin FetchContent dependencies by URL and SHA-256**, so every build gets exactly the same dependency.
