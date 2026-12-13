@@ -6,7 +6,13 @@ Take-home assignment: a C++17 market data aggregator. The interview will examine
 - `docs/requirements.md`: **the specification**. Requirement IDs (FR-n, NFR-n, V-n) are stable: never renumber them. A removed requirement is struck through and marked "removed in review".
 - `docs/roadmap.md`: milestones M0–M12, the checkpoint ritual, and the budget guard. Check `git tag` to see which milestones are finished.
 - `docs/time-log.md`: time spent per milestone. Add a row at the end of each milestone.
+- `docs/learnings.md`: lessons collected across milestones. Imported below, so it is always loaded.
 - `ai-usage/`: the AI-usage records the brief requires (see below).
+
+## Accumulated learnings (always loaded)
+@docs/learnings.md
+
+**Keep it growing.** Whenever something is learned about the architecture, the code or C++, the market-data domain, unit testing, or tooling and process, add it to `docs/learnings.md` straight away, under the right heading, tagged with the milestone. Follow the rules at the top of that file. At the end of every milestone, review the session for learnings not yet recorded and add them **before** the `docs(ai-usage)` commit. Updating learnings is part of the definition of done.
 
 ## Working rules
 1. **One milestone at a time.** Implement it, verify it, summarise it for the user, and **commit only after the user approves**. Never start the next milestone without being asked.
@@ -34,7 +40,7 @@ CXX=clang++ cmake -S . -B build/clang -G Ninja && cmake --build build/clang   # 
 clang-format --dry-run --Werror $(git ls-files '*.cpp' '*.hpp')
 clang-tidy -p build/debug <changed .cpp files>
 ```
-A milestone is done only when the build has no warnings (`-Werror`), all presets pass, and formatting is clean.
+A milestone is done only when the build has no warnings (`-Werror`), all presets pass, formatting is clean, and `docs/learnings.md` has been updated.
 
 ## Code conventions
 - C++17 only; no compiler extensions. Namespace `mda`. Headers in `include/mda/<area>/`, sources in `src/<area>/`. The areas are `core`, `queue`, `net`, `engine` and `sim` (roadmap §2).

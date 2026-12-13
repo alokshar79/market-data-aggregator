@@ -32,7 +32,7 @@ Toolchain: GCC 15, Clang 21, CMake 4.2, Ninja, clang-tidy, clang-format. There i
 **Checkpoint ritual at the end of every milestone:**
 1. Build. Run all tests and, from M4 onward, the TSAN and ASAN/UBSAN presets. Everything must be green.
 2. I review the diff. My comments are logged as prompts, and the fixes are applied.
-3. Update the prompt log, the design decisions (for any new suggestion or decision) and the review log.
+3. Update the prompt log, the design decisions (for any new suggestion or decision) and the review log. Add any new lessons to `docs/learnings.md` (architecture, code, domain, tests, tooling).
 4. Update `docs/time-log.md` with approximate time spent.
 5. Commit code in small logical commits, then a separate `docs(ai-usage): …` commit. Tag `mN`.
 6. Export the transcript with `/export`, remove personal data, and commit it to `ai-usage/transcripts/`. A transcript covers several milestones, so one export per working session is enough.
