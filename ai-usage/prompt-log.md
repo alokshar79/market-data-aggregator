@@ -131,3 +131,50 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** checked the re-exported `session-01.txt` (it was saved over the existing file): no emails or account ids, and two home-directory paths from IDE notices replaced with `~`. Prompts up to #17 are present. Committed it, then pushed `main` and tags `m0`/`m1` to GitHub. Because this prompt became #18, the session-2 starter prompt now says to continue from #19.
 **Outcome:** accepted. This is the last prompt of session 1, after the final export, so only this log records it.
+
+### #19 — 2026-12-13 — Start session 2 and plan M2
+> We're starting session 2 of this assignment. Read CLAUDE.md (and docs/learnings.md, which it imports), then docs/roadmap.md and docs/requirements.md. Check `git log --oneline` and `git tag` to confirm M0 and M1 are done. The last prompt-log entry is #18, so continue numbering from #19. Log this prompt as #19.
+>
+> Then start M2 (domain types, line parser, stateless validation V-1 to V-6, with table-driven tests) as described in roadmap §3. Before writing code, give me a short plan for M2: files, public interfaces, and the test cases you intend to write. Wait for my approval.
+
+**AI response:** read CLAUDE.md, learnings, roadmap and requirements. Confirmed tags `m0` and `m1` and a clean tree. Proposed an M2 plan: `quote.hpp` (value types), `parser.hpp/.cpp` (`parse_quote_line` returning `std::optional<Quote>`, `from_chars` for integers and doubles with a `strtod` fallback), `validation.hpp/.cpp` (`validate(quote, expected_source)` returning a `RejectReason`, checks in order V-2…V-6), and table-driven parser and validation tests. Raised two open questions (where V-3 lives, and whether a trailing `\r` is accepted). No code written yet.
+**Outcome:** accepted (see #20).
+
+### #20 — 2026-12-13 — Approve the M2 plan
+> Approved, go with both recommendations.
+
+**AI response:** recorded [DD-13](design-decisions.md#dd-13-v-3-placement-and-trailing-cr-prompt-19--20) and implemented M2 as planned: V-3 checked inside `validate()`, and a trailing `\r` rejected as V-1.
+**Outcome:** accepted.
+
+### #21 — 2026-12-13 — Use only from_chars; how to see the diff
+> Lets use only from_chars api. How I can see the diff ?
+
+**AI response:**
+- **Removed the `strtod` fallback.** The `detail::parse_double_strtod` and `parse_double_from_chars` variants are gone, along with their tests and the `MDA_HAVE_FLOAT_FROM_CHARS` compile definition. One `from_chars` helper now parses both integers and doubles.
+- **Made `from_chars` a hard requirement.** `cmake/ToolchainChecks.cmake` now stops configuration with a clear error when floating-point `from_chars` is missing, instead of leaving an obscure compile error.
+- **Re-verified.** debug, asan and tsan presets and the Clang build pass (113 tests); format and tidy are clean.
+- **Updated the docs** to match: learnings, roadmap M2 row, time log, review log and [DD-14](design-decisions.md#dd-14-from_chars-only-no-strtod-fallback-prompt-21).
+- **Explained how to see the diff.** New files are untracked, so plain `git diff` doesn't show them. Use `git add -N .` then `git diff`, or the VS Code Source Control view.
+
+**Outcome:** modified (my change to the AI's parser design).
+
+### #22 — 2026-12-13 — Side-by-side coloured diff (question)
+> Give me command to see diff side  by side with bit better color coding.
+
+**AI response:** checked which diff tools are installed (VS Code and vimdiff are available; delta, difftastic and icdiff are not). Suggested `git difftool --tool=vscode` (side by side in the editor), `git difftool --tool=vimdiff` in the terminal, and `git diff --color-words` / `--color-moved` for an inline view. Also mentioned installing `delta` for a side-by-side terminal view. No repository change.
+**Outcome:** accepted (answer only).
+
+### #23 — 2026-12-13 — VS Code difftool fails on new files
+> 1st option is not opening all the files. giving error (1st line of stack) - 2026-12-13 14:50:59.240 [error] [Window] Error: Unable to read file 'vscode-remote://wsl+ubuntu/dev/null' (Unavailable (FileSystemError): File is not a regular file)
+>     at OHe.restoreReadError (vscode-file://vscode-app/c:/Users/<user>/AppData/Local/Programs/Microsoft%20VS%20Code/c1c08d4bc3/resources/app/out/vs/workbench/workbench.desktop.main.js:6228:107867)
+
+*(The Windows user name in the pasted path is replaced with `<user>`, following the no-personal-data rule. Otherwise the prompt is verbatim.)*
+
+**AI response:** explained the cause. For a new file, git passes `/dev/null` as `$LOCAL`, and VS Code running over WSL cannot open `/dev/null`. Gave a corrected command that swaps `/dev/null` for an empty temp file. It dry-ran the command with `echo` in place of `code`, and all 16 changed files were listed. It also noted that the same path will be in the session transcript and must be redacted before that is committed.
+**Outcome:** accepted (confirmed working in #24).
+
+### #24 — 2026-12-13 — Approve and commit M2
+> it works now, commit M2
+
+**AI response:** committed M2 as six commits: build (require `from_chars`), types, parser and validation, tests, docs, and this AI-usage record. No tag and no push, because neither was requested.
+**Outcome:** accepted.

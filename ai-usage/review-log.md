@@ -61,3 +61,41 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 - clang-format reflowed two one-line function bodies.
 
 **Open concerns:** the smoke test compares against the literal "0.1.0", so it will need updating whenever the version changes. That is acceptable for a placeholder test.
+
+---
+
+## M2: Domain types, line parser, validation
+
+**What the AI produced:**
+- `include/mda/core/quote.hpp` (`Quote`, `BestQuoteUpdate`).
+- `parser.hpp/.cpp`: `parse_quote_line` (V-1), plus `detail::parse_int64` and `detail::parse_double`.
+  - The first version also had a `strtod` fallback, made to behave like `from_chars`. It was removed at my request (prompt #21, DD-14).
+- `validation.hpp/.cpp`: `RejectReason`, `to_string`, and `validate(quote, expected_source)`, which checks V-2 to V-6 in order.
+- 114 table-driven tests in `tests/unit/core/`.
+
+**How it was checked:**
+- **Plan approved first.** The plan (files, interfaces, test list) was approved before any code was written (prompts #19–#20, DD-13).
+- **Toolchain probe.** Before writing the parser, the AI probed how `from_chars` and `strtod` behave on edge inputs on this toolchain. It found two differences: subnormal values and `ERANGE`, and whitespace and hex. The `strtod` path was made to match.
+- **Builds and tests.** debug, asan and tsan presets and a Clang build: 113 tests, no warnings.
+  - Before the fallback was removed, a strtod-only build also passed.
+  - After removal, configuring with the probe forced off was checked to fail with the new message.
+- **Static checks.** clang-format and clang-tidy are clean on the new files.
+
+**Changes during the milestone (made by the AI itself):**
+- **clang-format** reflowed comments and the one-line `operator<<` helpers.
+- **clang-tidy fixes:**
+  - `RejectReason` now uses `std::uint8_t` as its base type.
+  - The id check uses `std::all_of`.
+  - The tests no longer use unchecked optional access.
+  - A complex test body was split into an `AssertionResult` helper.
+  - A C array in a test became a `std::string_view`.
+- **clang-tidy false positives, suppressed with a stated reason:**
+  - `from_chars(field.data(), end)`: an explicit end pointer is passed, so the data need not be null-terminated.
+
+**Open concerns:**
+- Ids are copied into `std::string`, which allocates per quote (requirements §12, a known limitation).
+
+**Changes I required:**
+- Use only the `std::from_chars` API (prompt #21). The `strtod` fallback, its tests and the `MDA_HAVE_FLOAT_FROM_CHARS` compile definition were removed. `cmake/ToolchainChecks.cmake` now stops configuration with a clear message when floating-point `from_chars` is missing (DD-14).
+
+**My review:** I reviewed the full diff side by side in VS Code (prompts #22–#23) and approved the commit (prompt #24). My only change was the `from_chars`-only decision above.

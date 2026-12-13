@@ -188,3 +188,36 @@ The AI proposed these; I accepted them, subject to my review comments on require
 
 **AI recommendation (accepted):** the imported file. Entries are tagged by milestone with a pointer to the evidence (file, FR or DD id). Wrong entries are corrected rather than left to contradict newer ones. Updating it is part of every milestone's definition of done.
 **Trade-off:** the file is loaded into every session, so it must stay short. If it grows too large, it can be split by heading into separate imported files.
+
+---
+
+## DD-13: V-3 placement and trailing CR (prompts #19–#20)
+
+**Context:** the M2 plan had two open questions, which the AI asked as follows.
+1. **Where does V-3 (source match) go?**
+   - *Option A (AI recommendation):* inside `validate()`, with an `expected_source` parameter. The whole stateless rule set is then one pure function, unit-tested in M2, and the feed handler just passes its configured id.
+   - *Option B:* a separate check in the feed handler. `validate()` is simpler, but V-3 stays untested until M6.
+2. **Should a trailing `\r` be allowed?**
+   - *Option A (AI recommendation):* reject it as V-1. §5.1 says lines end in `\n`, and the simulator sends `\n`.
+   - *Option B:* strip one trailing `\r`, which is friendlier to hand-typed CRLF input.
+
+**My decision:** "Approved, go with both recommendations": V-3 is inside `validate()`, and a trailing `\r` is rejected as V-1.
+**Reflected in:** `include/mda/core/validation.hpp` (`validate(const Quote&, std::string_view expected_source)`), and the parser test cases for `\r` and `\n`.
+
+---
+
+## DD-14: from_chars only, no strtod fallback (prompt #21)
+
+**Context:** in M1 the AI added a toolchain probe for floating-point `std::from_chars`, because libc++ only gained it in version 20. The M2 parser therefore used `from_chars` when available and fell back to `strtod`. To make both paths accept exactly the same input, the fallback needed extra code:
+- a pre-check rejecting whitespace, `+` and hex;
+- special handling of `ERANGE` for subnormal values;
+- a null-terminated copy of the field.
+
+A second test path was also needed.
+**AI's original design:** keep both paths, and run the same test table against each.
+**My decision:** "Lets use only from_chars api."
+**Consequences, as implemented by the AI:**
+- **Benefits:** less code, one number grammar, no locale dependence, and no fallback path that GCC 15 never exercises.
+- **Cost:** the project no longer builds with a standard library that lacks floating-point `from_chars`, such as libc++ older than 20. `cmake/ToolchainChecks.cmake` turns that into a clear configure-time error with the minimum versions. The target toolchains (GCC 15 with libstdc++, Clang 21 using libstdc++) are unaffected.
+
+**Reflected in:** `src/core/parser.cpp` (`parse_whole<T>`), `include/mda/core/parser.hpp`, `cmake/ToolchainChecks.cmake`, `src/CMakeLists.txt`, the roadmap's M2 row, and the learnings for M1 and M2.
