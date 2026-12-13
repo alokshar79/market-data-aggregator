@@ -307,3 +307,17 @@ A second test path was also needed.
 **My decision:** "I see our bestQuoteUpdate have bid_src and ask_src. Then keeping them up to date is mandatory. Lets keep it as your original condition. I think in real word these sources might not be requried in BestQuoteUpdate. But for this assignment lets carry on with as it is now."
 **Follow-up:** `docs/design.md` (M9) should note that a production feed might not publish sources. Without them, an update could be emitted on price changes only.
 **Reflected in:** `src/core/quote_book.cpp` (unchanged condition), the test row `HolderLeavesSamePriceGoesToOtherSource`.
+
+---
+
+## DD-19: Measure AI time and total time; no scope cuts for the budget (prompt #41)
+
+**Context:** the roadmap had a budget guard: if the core build ran over, cut M11, then reduce the reconnect backoff to a single retry. After M3 (about 2 h against 1 h estimated), the AI pointed out that the project was heading to about 10.75 h and that the guard would cut M11.
+**My decision:** "You can count the both times - your dev time and total time when I say commit. Do not adjust/drop anything to fit total taken time within 10 hours. Whatever it takes it takes."
+**How the AI applied it:**
+- **AI time:** the sum of the AI's turns in a milestone, each from the user's prompt to the AI's last message. It is read from the message timestamps in the Claude Code session file.
+- **Total time:** wall clock from the milestone's first prompt to the commit approval.
+- **M3:** AI time 12 min, total 3 h 28 min. This replaces the ~2 h estimate given in #40.
+- **M0–M2:** kept as estimates, because they were recorded before this rule.
+
+**Reflected in:** `docs/time-log.md` (two columns), the budget paragraph in `docs/roadmap.md` §3 (marked "changed in review"), the time-log rule in `CLAUDE.md`, and `docs/learnings.md`.

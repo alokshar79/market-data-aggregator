@@ -301,3 +301,15 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** set M3 to ~2.0 h in the time log (total ~4.75 h). Completed "My review" in the review log. Committed M3 as six commits: FR-6 amendment, QuoteBook/QuoteBooks, PendingPublishQueue, tests, docs, and this AI-usage record. Checked that each code commit builds on its own. No tag and no push.
 **Outcome:** accepted.
+
+### #41 — 2026-12-13 — Record AI time and total time; never cut scope for the budget
+> You can count the both times - your dev time and total time when I say commit. Do not adjust/drop anything to fit total taken time within 10 hours. Whatever it takes it takes.
+
+**AI response:** measured M3 from the Claude Code session file timestamps: AI time 12 min (implementation 6 min), total 3 h 28 min (first prompt 16:29:48 → commit approval 19:57:26 UTC). Changed the time log to two columns, keeping M0–M2 as estimates, and replaced the M3 estimate (~2 h, #40) with the measured total. Struck through the roadmap's budget guard, marked "changed in review". Added the measurement rule to CLAUDE.md, a learning, and DD-19. Not committed yet: asked for approval, and asked again about the `m3` tag and push.
+**Outcome:** accepted.
+
+### #42 — 2026-12-13 — Commit DD-19, tag m3, push
+> yes commit, tag m3 and push
+
+**AI response:** committed the DD-19 docs changes and the AI-usage record, tagged `m3`, and pushed `main` and the tag.
+**Outcome:** accepted.
