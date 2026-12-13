@@ -1,0 +1,492 @@
+
+❯ <ide_opened_file>The user opened the file
+  ~/git/market-data-aggregator/ai-usage/transcripts/session-01.txt
+  in the IDE. This may or may not be related to the current
+  task.</ide_opened_file>
+
+❯ We're starting session 2 of this assignment. Read CLAUDE.md (and
+  docs/learnings.md, which it imports), then docs/roadmap.md and
+  docs/requirements.md. Check git log --oneline and git tag to confirm M0 and
+  M1 are done. The last prompt-log entry is #18, so continue numbering from
+  #19. Log this prompt as #19.
+
+  Then start M2 (domain types, line parser, stateless validation V-1 to V-6,
+  with table-driven tests) as described in roadmap §3. Before writing code,
+  give me a short plan for M2: files, public interfaces, and the test cases you
+  intend to write. Wait for my approval.
+
+● I'll start by reading the project docs and checking the repo state.
+
+  Read 2 files, ran 1 shell command (ctrl+o to expand)
+
+● Repo state confirmed: tags m0 and m1 exist, tree is clean, and the last log
+  entry is #18. I'll log this prompt as #19 before planning.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● M0 and M1 are done: tags m0 and m1 exist, the working tree is clean, and HEAD
+  is 4c26c0c. I've added your prompt to prompt-log.md as #19, marked pending
+  approval. No code is written yet.
+
+  M2 plan: domain types, line parser, validation V-1 to V-6
+
+  Files
+
+  ┌─────────────────────────────────────────────┬───────────────────────────┐
+  │                    File                     │         Contents          │
+  ├─────────────────────────────────────────────┼───────────────────────────┤
+  │                                             │ Quote and BestQuoteUpdate │
+  │ include/mda/core/quote.hpp                  │  (value types only, no    │
+  │                                             │ .cpp)                     │
+  ├─────────────────────────────────────────────┼───────────────────────────┤
+  │ include/mda/core/parser.hpp,                │ Turns one feed line into  │
+  │ src/core/parser.cpp                         │ a Quote (V-1)             │
+  ├─────────────────────────────────────────────┼───────────────────────────┤
+  │ include/mda/core/validation.hpp,            │ RejectReason and          │
+  │ src/core/validation.cpp                     │ validate() (V-2 to V-6)   │
+  ├─────────────────────────────────────────────┼───────────────────────────┤
+  │ tests/unit/core/parser_test.cpp,            │ Table-driven tests        │
+  │ tests/unit/core/validation_test.cpp         │ (TEST_P with a case       │
+  │                                             │ table)                    │
+  ├─────────────────────────────────────────────┼───────────────────────────┤
+  │ src/CMakeLists.txt, tests/CMakeLists.txt    │ Add the new sources       │
+  └─────────────────────────────────────────────┴───────────────────────────┘
+
+  Public interfaces (namespace mda)
+
+  struct Quote {                       // ingest queue element (§6)
+    std::string source, instrument;
+    double bid = 0.0, offer = 0.0;
+    std::int64_t ts_ns = 0;            // source event time
+    std::int64_t recv_ns = 0;          // stamped by the feed handler (M6), not
+  parsed
+  };
+  struct BestQuoteUpdate {             // publish queue element (§6)
+    std::uint64_t seq = 0;  std::string instrument;
+    double bid = 0.0;  std::string bid_src;
+    double offer = 0.0; std::string offer_src;
+    bool crossed = false;  std::int64_t ts_ns = 0, recv_ns = 0;
+  };
+
+  inline constexpr std::size_t kMaxLineLength = 256;
+  // V-1 only: 5 fields, every number fully consumed. Ids are copied, not
+  checked here.
+  std::optional<Quote> parse_quote_line(std::string_view line);
+
+  enum class RejectReason { None, Format, Ids, SourceMismatch, Prices, Crossed,
+  Timestamp };
+  std::string_view to_string(RejectReason) noexcept;   // used for the stats
+  printout later
+  inline constexpr std::size_t kMaxIdLength = 32;
+  // Checks V-2, V-3, V-4, V-5, V-6 in that order and returns the first failure.
+  RejectReason validate(const Quote& q, std::string_view expected_source)
+  noexcept;
+  Format covers V-1, so the feed handler can count every rejection through one
+  enum.
+
+  How numbers are parsed
+
+  - Integers: std::from_chars.
+  - Doubles: std::from_chars when MDA_HAVE_FLOAT_FROM_CHARS is defined,
+    otherwise strtod on a small null-terminated copy.
+  - Both paths behave the same:
+    - A field is rejected if it is empty, has leading whitespace or +, uses hex,
+      has trailing garbage, or is out of range (ERANGE).
+    - nan and inf still parse, so V-4 rejects them and they are counted under
+      the right rule.
+  - Both double parsers are exposed in mda::detail, so the same test table runs
+    against each path.
+  - Lines longer than 256 bytes fail as V-1. The framer in M6 also catches them;
+    this check is a cheap safeguard.
+
+  Test cases
+
+  Parser (V-1):
+  - Accepted: a valid line, including the example from §5.1 (checks every
+    field); an integer price (1); exponent form (1.5e-3); the maximum int64
+    timestamp.
+  - Wrong field count: 4 fields, 6 fields, an empty line, only commas, a
+    trailing comma.
+  - Bad numbers: empty bid, offer or timestamp; trailing garbage (1.08x, 1.0 );
+    leading space or +; a hex double; a decimal timestamp (1.5); int64 overflow;
+    a double out of range (1e400).
+  - Line length: 256 bytes is accepted; 257 bytes is rejected.
+  - Values passed on to validation: nan, inf and -1 parse, so validation can
+    reject them.
+  - Two lines: a \r before the end of the line, and an embedded \n.
+
+  The table runs against both the from_chars path and the strtod path.
+
+  Validation (V-2 to V-6):
+  - V-2 ids: an empty source or instrument; ids of length 32 (accepted) and 33
+    (rejected); every allowed character class (A-Z a-z 0-9 . _ -); disallowed
+    characters (space, /, é, ,).
+  - V-3 source match: exact match is accepted; a different id is rejected; a
+    case difference (src_a vs SRC_A) is rejected.
+  - V-4 prices: NaN, +inf and −inf for bid or offer; 0, −0.0 and negative values
+    are rejected; the smallest positive denormal is accepted.
+  - V-5 crossed: bid > offer is rejected; a locked quote (bid == offer) is
+    accepted; bid one ulp above offer is rejected.
+  - V-6 timestamp: 0 and negative values are rejected; 1 is accepted.
+  - Precedence: a quote that breaks several rules reports the first one. For
+    example, NaN bid with bid > offer reports Prices, because a NaN comparison
+    is always false and V-4 has to run first.
+  - to_string covers every enum value.
+
+  Definition of done
+
+  - debug, asan and tsan presets pass.
+  - The Clang build passes.
+  - clang-format and clang-tidy are clean.
+  - learnings.md, the time log and the three ai-usage records are updated.
+  - Planned commits: feat(core) types, then feat(core) parser and validation,
+    then test, then docs(ai-usage): record M2. Each one waits for your approval.
+
+  Two questions for you
+
+  1. Where does V-3 go? I recommend putting it inside validate() with an
+     expected_source parameter. Then the whole stateless rule set is one pure,
+     tested function, and the feed handler just passes its configured id. The
+     alternative is a separate check in the feed handler; that makes validate()
+     simpler but leaves V-3 untested until M6.
+  2. Should a trailing \r be allowed? I recommend rejecting it as V-1. §5.1 says
+     lines end in \n, and the simulator sends \n. The alternative is to strip
+     one trailing \r, which is friendlier to hand-typed CRLF input.
+
+  Do you approve this M2 plan, and do you accept both recommendations (V-3
+  inside validate(), a trailing \r rejected as V-1)?
+
+❯ Approved, go with both recommendations.
+
+● Approved. First I'll record your answer (#20) and the decision (DD-13), then
+  implement.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Before I write the parser, I'll check how from_chars and strtod handle edge
+  inputs on this toolchain, so the two paths are made to behave the same.
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● Subnormal values like 5e-324 set ERANGE in strtod but parse fine with
+  from_chars, so the strtod path will only reject real overflow or underflow to
+  zero. Since strtod also accepts leading whitespace and hex, I'll check for
+  those before calling it, and I'm recording this in learnings now. · summary
+
+● Update(docs/learnings.md)
+  ⎿  Added 5 lines
+      26 
+      27  ## C++ and code
+      28  - [M1] **Parsing doubles with `std::from_chars` depends on the
+          standard library version** (libstdc++ ≥ 11, libc++ ≥ 20). `cmak
+          e/ToolchainChecks.cmake` checks for it and defines `MDA_HAVE_FL
+          OAT_FROM_CHARS`. The parser must fall back to `strtod` when it
+          is not defined.
+      29 +- [M2] **`strtod` and `from_chars` disagree at the edges, so th
+         +e fallback must be made to match.**                            
+      30 +  - For subnormal values (`5e-324`), `strtod` sets `ERANGE` but
+         + `from_chars` accepts them. Treat `ERANGE` as an error only whe
+         +n the result is 0 or ±`HUGE_VAL`.                              
+      31 +  - `strtod` also accepts leading whitespace and hex floats (`0
+         +x1p3`); `from_chars` does not. Reject both before calling it.  
+      32 +  - Both accept `nan`, `inf`, `infinity` and `nan(...)`. Let th
+         +em parse, so that V-4 counts them, not V-1.                    
+      33 +  - Code: `src/core/parser.cpp`. The same test table runs again
+         +st both paths.                                                 
+      34  - [M1] **Apply `-Werror` through the `mda_warnings` interface t
+          arget, never globally.** A global flag would break third-party
+          code such as GoogleTest.
+      35 
+      36  ## Unit tests
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now the tests.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 114 tests pass on debug. Next: the asan and tsan presets, the Clang build,
+  the strtod-only path, clang-format and clang-tidy.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Clang-format and clang-tidy flagged findings, so I'm fixing the real ones and
+  suppressing the false positives with stated reasons. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● clang-tidy also flags .value() after an ASSERT_TRUE. I'll copy the result out
+  once with value_or, which counts as checked access.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the final full run of every configuration, after the fixes:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All green. I'll add the clang-tidy lesson to learnings, then draft the M2
+  review-log section and the time-log row.
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● I've written M2: the domain types, the line parser and validation rules V-1 to
+  V-6, with table-driven tests. Nothing is committed yet; it's waiting for your
+  review.
+
+  Verification: all 114 tests pass on the debug, asan and tsan presets, on a
+  Clang build, and on a build that uses only the strtod fallback. None of these
+  builds produce warnings. clang-format and clang-tidy are clean on the new
+  files.
+
+  What was built:
+  - quote.hpp defines the two queue element types, Quote and BestQuoteUpdate.
+  - parser.cpp parses one feed line into a quote (rule V-1). It reads doubles
+    with from_chars and falls back to strtod where from_chars isn't available.
+  - validation.cpp checks V-2 to V-6 in order and returns the first rule broken.
+    V-3 is checked inside validate(), and a trailing \r is rejected as V-1, as
+    you decided.
+  - The tests are in tests/unit/core/. Each table row has a name, so a failure
+    shows which case broke.
+
+  What differs from the plan:
+  - Making the two double parsers agree. I tested both on this toolchain before
+    writing the parser. strtod reports an out-of-range error for very small
+    numbers like 5e-324, which from_chars accepts. It also accepts leading
+    spaces and hex numbers, which from_chars rejects. I made the strtod path
+    behave like from_chars, and one test table now runs against both.
+  - Testing the fallback on this machine. GCC 15 always uses from_chars, so the
+    strtod path would never run here. Building with
+    -DMDA_HAVE_FLOAT_FROM_CHARS=OFF forces it, and all tests pass that way too.
+  - Two clang-tidy warnings suppressed. Both are false positives, and each
+    suppression has a comment giving the reason. One is about passing
+    field.data() to from_chars, which gets an explicit end pointer anyway. The
+    other is the char* end variable that strtod's signature requires.
+
+  Points to look at in your review:
+  - strtod reads the decimal point from the process locale. The code relies on
+    nothing ever calling setlocale, and a comment says so.
+  - I put ~0.75 h for M2 in time-log.md. That's my estimate, so please correct
+    it if your time was different.
+
+  Records:
+  - prompt-log.md: #19 and #20.
+  - design-decisions.md: DD-13, your two decisions.
+  - review-log.md: an M2 section, with "My review: pending" until you've
+    reviewed it.
+  - learnings.md: five new entries tagged M2.
+
+  Planned commits once you approve:
+  1. feat(core): add Quote and BestQuoteUpdate value types
+  2. feat(core): add feed line parser and stateless validation (V-1 to V-6)
+  3. test(core): add table-driven parser and validation tests
+  4. docs: record M2 learnings and time
+  5. docs(ai-usage): record M2
+
+  Do you approve these five M2 commits? I'll tag m2 only when you say so.
+
+❯ Lets use only from_chars api. How I can see the diff ?
+
+● I'll log this as #21 and then switch the parser to from_chars only. That has
+  one consequence to handle: a standard library without from_chars for doubles
+  can no longer build the project. Instead of an obscure compile error, I'll
+  make the existing CMake check stop configuration with a clear message.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Now the code changes: the CMake check, the parser and the tests.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● kFieldCount was in the block I replaced, so I'll put it back. Then I'll update
+  the tests.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The code no longer references strtod, so I'm reconfiguring and rerunning
+  everything, including a check that configuring without from_chars now fails
+  with the new message. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+● Everything is green (113 tests: the strtod buffer test was removed).
+  Configuring without from_chars now stops with a clear error. Next I'll bring
+  the docs and records in line with the change.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The parser now uses only from_chars, and nothing is committed yet. All 113
+  tests pass on the debug, asan and tsan presets and on the Clang build, with no
+  warnings; clang-format and clang-tidy are clean.
+
+  What changed:
+  - Parser: one small helper, parse_whole<T> in parser.cpp, now uses from_chars
+    to parse both the integer and the double fields. The strtod fallback is
+    gone, along with its special handling for spaces, +, hex and tiny numbers,
+    its tests, and the MDA_HAVE_FLOAT_FROM_CHARS define.
+  - Build requirement: a standard library without from_chars for doubles (for
+    example libc++ older than 20) can no longer build the project.
+    ToolchainChecks.cmake now stops CMake configuration with a clear message
+    naming the minimum versions; I checked that the message appears. Your GCC 15
+    and Clang 21 toolchains are unaffected.
+  - Records: I logged your prompt as #21 and recorded the decision as DD-14. The
+    learnings, the roadmap's M2 row, the time log and the review log no longer
+    describe a fallback.
+
+  How to see the diff:
+  - In VS Code: open the Source Control view (Ctrl+Shift+G). It lists modified
+    and new files, and clicking one opens a side-by-side diff.
+  - In the terminal: plain git diff won't show the new files, because git isn't
+    tracking them yet. Run these instead:
+  git add -N .          # record the new files as "intent to add" (content isn't
+  staged)
+  git diff              # everything, new files included
+  git diff --stat       # summary only
+  git diff -- src include tests cmake   # just the code
+    git add -N only marks the files so git diff shows them; git reset undoes it.
+
+  Commits: the CMake change gets its own commit, so the plan is now six:
+  1. build: require floating-point std::from_chars at configure time
+  2. feat(core): add Quote and BestQuoteUpdate value types
+  3. feat(core): add feed line parser and stateless validation (V-1 to V-6)
+  4. test(core): add table-driven parser and validation tests
+  5. docs: update learnings, roadmap and time log for M2
+  6. docs(ai-usage): record M2
+
+  Once you've looked at the diff, do you approve these six M2 commits? I won't
+  tag m2 until you say so.
+
+❯ Give me command to see diff side  by side with bit better color coding.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Your machine has VS Code and vimdiff. It doesn't have the terminal diff
+  viewers delta, difftastic or icdiff. Run git add -N . once first: the new
+  files aren't tracked yet, and without it they won't appear in any of these
+  views.
+
+  1. Side by side in VS Code (best colours):
+  git -c difftool.vscode.cmd='code --wait --diff "$LOCAL" "$REMOTE"' difftool
+  --tool=vscode -y
+  - It opens one file at a time in a side-by-side tab. Close the tab to move on
+    to the next file.
+  - To see a single file, add -- path, for example ... -y --
+    src/core/parser.cpp.
+  - To keep it as a shortcut: git config --global difftool.vscode.cmd 'code
+    --wait --diff "$LOCAL" "$REMOTE"', after which git difftool --tool=vscode -y
+    is enough.
+
+  2. Side by side in the terminal:
+  git difftool --tool=vimdiff -y
+  - Type :qa to go to the next file.
+  - Your terminal is 80 columns wide, which is tight for two panes. Widen or
+    maximise the window first.
+
+  3. Inline, but easier to read than plain git diff:
+  git diff --color-words                  # highlights only the changed words
+  within each line
+  git diff --color-moved=zebra            # shows moved code in its own colour,
+  not as delete plus add
+  git diff --stat && git diff -- src include tests cmake   # summary, then just
+  the code
+
+  4. Best side-by-side terminal view, if you install something: delta (sudo apt
+  install git-delta, or download the release binary). Then run:
+  git -c core.pager=delta -c delta.side-by-side=true -c delta.line-numbers=true
+  diff
+
+  I've logged this question as prompt #22. The six M2 commits are still waiting
+  for your approval.
+
+❯ 1st option is not opening all the files. giving error (1st line of stack) -
+  2026-12-13 14:50:59.240 [error] [Window] Error: Unable to read file
+  'vscode-remote://wsl+ubuntu/dev/null' (Unavailable (FileSystemError): File is
+  not a regular file)
+      at OHe.restoreReadError (vscode-file://vscode-app/c:/Users/<user>/AppData/
+  Local/Programs/Microsoft%20VS%20Code/c1c08d4bc3/resources/app/out/vs/workbenc
+  h/workbench.desktop.main.js:6228:107867)
+
+● Git passes /dev/null as the "before" file for new files, and VS Code over WSL
+  won't open /dev/null. The fix is to substitute an empty temporary file in that
+  case. I'll test that logic with echo standing in for code:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 16 files are listed now, with the temp paths masked by my output filter,
+  and I'm logging this as #23 with your Windows username removed from the path.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The error comes from new files. For a file git isn't tracking yet, there is no
+  "before" version, so git passes /dev/null as the left side. VS Code, running
+  through WSL, can't open /dev/null, so it fails. The command below uses an
+  empty temporary file as the left side whenever git passes /dev/null:
+
+  git add -N .   # already done; new files need it to appear in the diff
+  git -c difftool.vscode.cmd='l="$LOCAL"; if [ "$l" = /dev/null ]; then
+  l=$(mktemp); fi; code --wait --diff "$l" "$REMOTE"' difftool --tool=vscode -y
+
+  I tested it with echo in place of code, and all 16 changed files came through
+  without the /dev/null error. The new files will open with an empty left side
+  and all their lines shown as added.
+
+  To keep it as a shortcut:
+  git config --global difftool.vscode.cmd 'l="$LOCAL"; if [ "$l" = /dev/null ];
+  then l=$(mktemp); fi; code --wait --diff "$l" "$REMOTE"'
+  git difftool --tool=vscode -y
+
+  If you'd rather not open 16 tabs one after another, add -d to see all changes
+  in one VS Code window: git difftool -d --tool=vscode -y. It opens folder
+  snapshots that git deletes as soon as the command exits. code --wait doesn't
+  wait for folders, so they may vanish before you read them; the per-file
+  command is the dependable one.
+
+  I've logged your message as prompt #23. The error you pasted contained your
+  Windows user name inside a path. In the prompt log I replaced it with <user>,
+  because CLAUDE.md doesn't allow personal data in committed files. The same
+  path will also be in this session's /export, and I'll remove it there before
+  that file is committed.
+
+  The six M2 commits are still waiting for your approval.
+
+❯ it works now, commit M2
+
+● Your approval is prompt #24. I'll record it, finish the review log, and then
+  make the six commits.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Before committing I'll check for personal data. Then I'll build the first
+  commit, which needs only the "remove define" part of src/CMakeLists.txt.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The working tree is clean. As a final check, I'll make sure the intermediate
+  commits build on their own, since the interview may check out any commit:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● M2 is committed as six commits on main. I checked out each code commit on its
+  own: each one builds with no warnings and its tests pass. Nothing is tagged or
+  pushed.
+
+  37144fd docs(ai-usage): record M2
+  cf4af0f docs: update learnings, roadmap and time log for M2
+  9aa2135 test(core): add table-driven parser and validation tests       → 113
+  tests
+  4277777 feat(core): add feed line parser and stateless validation (V-1 to V-6)
+  edde057 feat(core): add Quote and BestQuoteUpdate value types
+  54175a4 build: require floating-point std::from_chars at configure time
+
+  - Personal data: none found in the committed files. Your Windows user name
+    from prompt #23 shows as <user> in the prompt log.
+  - Records: prompts #19–#24 are in the prompt log, your two decisions are DD-13
+    and DD-14, and the M2 review-log section says you reviewed the diff side by
+    side and approved it.
+
+  Still to do:
+  - Transcript: if you end the session here, run /export to
+    ai-usage/transcripts/session-02.txt. Before committing it I'll remove your
+    Windows user name from the error text you pasted in #23, and anything else
+    personal, and check that prompts #19–#24 are all in it.
+
+  Do you want me to tag this commit as m2?

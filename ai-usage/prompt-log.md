@@ -178,3 +178,15 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** committed M2 as six commits: build (require `from_chars`), types, parser and validation, tests, docs, and this AI-usage record. No tag and no push, because neither was requested.
 **Outcome:** accepted.
+
+### #25 — 2026-12-13 — Tag m2, push, include the session-2 transcript
+> yes tag m2 and push to github. include ai-usage/transcripts/session-02.txt as well.
+
+**AI response:**
+- **Checked `session-02.txt`.** It had no emails or account ids. It had two personal items, both replaced:
+  - a home-directory path from an IDE notice, now `~`;
+  - my Windows user name in the error stack trace pasted in #23, now `<user>`.
+- **Prompts.** #19–#24 are all present. This prompt came after the export, so only this log records it.
+- **Commit, tag, push.** Committed the transcript with this entry, tagged `m2`, and pushed `main` and the tag to GitHub.
+
+**Outcome:** accepted. This is the last prompt of session 2.
