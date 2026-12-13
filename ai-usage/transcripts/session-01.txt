@@ -1672,3 +1672,142 @@
   it under another name instead, tell me the filename. I'll then check the file
   for personal data, confirm prompts #1–#15 are all in it, and commit
   everything. After that you can start a new session for M2.
+
+❯ <ide_opened_file>The user opened the file ~/git/market-data-aggre
+  gator/2026-12-13-130744-i-have-to-complete-assignment-under-assignment-do.txt
+  in the IDE. This may or may not be related to the current
+  task.</ide_opened_file>
+
+❯ exported to session-01.txt, check and commit it
+
+  Ran 1 shell command (ctrl+o to expand)
+● The new export was saved in the repo root under its default name, so
+  session-01.txt is still the old version. I'll check the new file and then move
+  it over session-01.txt.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I found a personal home-directory path in an IDE notice on line 1584, so I'm
+  replacing it with ~. Everything else is clean, and I'll move the file into
+  place and commit next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The full session-1 transcript is committed, together with CLAUDE.md. The
+  working tree is clean.
+
+  e2add77 docs(ai-usage): complete session 1 transcript (M0-M1)
+  b1f30df docs: add CLAUDE.md with process rules for new AI sessions
+
+  - File location: /export saved the file to the repo root under its default
+    name, not over session-01.txt. I moved it into place, replacing the earlier
+    snapshot; git keeps the old version in history.
+  - Personal data: there were no emails or account IDs. One home-directory path,
+    inside an IDE "opened file" notice, is now ~.
+  - Completeness: prompts #1–#15 are all in the transcript.
+  - One gap: your last message ("exported to session-01.txt, check and commit
+    it") came after the export, so it's in no transcript. I've logged it as #16
+    in the prompt log, so the record is still complete.
+
+  Next time, when /export asks for a filename, typing
+  ai-usage/transcripts/session-02.txt saves it straight into place.
+
+  You can start a new session for M2 now. It will load CLAUDE.md automatically.
+  A good first message is: "Start M2 per docs/roadmap.md."
+
+❯ Any learnings (arch, code, feed aggregation domain, Unit Tests) during
+  developement onwards should be stored as skill or context so that context
+  keep buidling over milestones and learning is not lost.
+
+  Now add this instruction and give me prompt to start with new session.
+
+● I'll set this up as a learnings file in the repo, docs/learnings.md, imported
+  into CLAUDE.md with @docs/learnings.md. Claude Code loads imported files
+  automatically at the start of every session, so the learnings are always
+  available. A skill is loaded only when a task seems to match it, so a lesson
+  could be skipped exactly when it matters. A file in the repo is also
+  versioned, and you can point to it in the interview.
+
+● Write(docs/learnings.md)
+  ⎿  Wrote 45 lines to docs/learnings.md
+      1 # Learnings
+      2
+      3 What we have learned while building this project, collected over
+        the milestones so it is not lost between AI sessions. `CLAUDE.md`
+         imports this file, so every session starts with it.
+      4
+      5 **How to maintain it**
+      6 - Add entries **when something is learned**: a bug's cause, a sur
+        prising tool behaviour, a domain rule, a test technique, a reject
+        ed approach. At the latest, add them before the milestone's AI-us
+     … +40 lines (~5 KB) (ctrl+o to expand)
+
+● Update(CLAUDE.md)
+  ⎿  Added 5 lines
+       8  - `docs/time-log.md`: time spent per milestone. Add a row at th
+          e end of each milestone.
+       9  - `ai-usage/`: the AI-usage records the brief requires (see bel
+          ow).
+      10 
+      11 +## Accumulated learnings (always loaded)                       
+      12 +@docs/learnings.md                                             
+      13 +                                                               
+      14 +**Keep it growing.** Whenever something is learned about the ar
+         +chitecture, the code or C++, the market-data domain, unit testi
+         +ng, or tooling and process, add it to `docs/learnings.md` strai
+         +ght away, under the right heading, tagged with the milestone. F
+         +ollow the rules at the top of that file. At the end of every mi
+         +lestone, review the session for learnings not yet recorded and 
+         +add them **before** the `docs(ai-usage)` commit. Updating learn
+         +ings is part of the definition of done.                        
+      15 +                                                               
+      16  ## Working rules
+      17  1. **One milestone at a time.** Implement it, verify it, summar
+          ise it for the user, and **commit only after the user approves*
+          *. Never start the next milestone without being asked.
+      18  2. **When a decision is the user's to make** (architecture, sco
+          pe, behaviour), ask; don't assume.
+
+● The roadmap's checkpoint steps should include learnings too. I'll add that,
+  log your request, and commit.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Learnings will now carry over between sessions. I've committed the changes:
+
+  be40bf9 docs(ai-usage): record prompt #17 and DD-12 (learnings file)
+  123425e docs: add learnings file loaded by every AI session
+
+  What's set up
+  - docs/learnings.md holds the lessons, grouped under Architecture, Domain, C++
+    and code, Unit tests, and Tooling and process. I've seeded it with about 20
+    lessons from M0–M1, each tagged with its milestone and pointing to where it
+    shows up.
+  - CLAUDE.md pulls that file in, so every new session starts with it. It also
+    tells each session to add learnings as they come up and to review them
+    before each milestone's AI-usage commit; a milestone isn't done until that's
+    happened.
+  - The roadmap's end-of-milestone checklist includes the same step.
+  - I chose a file in the repo over a skill: a skill only loads when a task
+    seems to match it, while this file is always loaded. It's also in git
+    history, so interviewers can see it. The reasoning is recorded as DD-12.
+
+  Prompt to start the new session
+
+  We're starting session 2 of this assignment. Read CLAUDE.md (and
+  docs/learnings.md, which it imports), then docs/roadmap.md and
+  docs/requirements.md. Check `git log --oneline` and `git tag` to confirm M0
+  and M1 are done. The last prompt-log entry is #17, so continue numbering from
+  #18. Log this prompt as #18.
+
+  Then start M2 (domain types, line parser, stateless validation V-1 to V-6,
+  with table-driven tests) as described in roadmap §3. Before writing code, give
+  me a short plan for M2: files, public interfaces, and the test cases you
+  intend to write. Wait for my approval.
+
+  Two reminders for the new session
+  - When you run /export at the end, type ai-usage/transcripts/session-02.txt as
+    the filename so it saves straight into place.
+  - Nothing has been pushed to GitHub yet. Ask for a push whenever you want the
+    remote updated. The interviewers will need it eventually, along with the
+    tags.

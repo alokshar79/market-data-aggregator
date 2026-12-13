@@ -125,3 +125,9 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** created `docs/learnings.md`, seeded with the lessons from M0–M1 under the headings Architecture, Domain, C++ and code, Unit tests, and Tooling and process. `CLAUDE.md` imports it (`@docs/learnings.md`) so every session loads it, and tells sessions to add learnings as they happen and to review them before each milestone's `docs(ai-usage)` commit, as part of the definition of done. The roadmap's checkpoint steps include it too. Chose an imported file over a skill: see [DD-12](design-decisions.md#dd-12-learnings-file-imported-by-claudemd-prompt-17). Gave a starter prompt for the M2 session.
 **Outcome:** accepted. This exchange happened after the session-1 export, so only this log records it.
+
+### #18 — 2026-12-13 — Final session-1 export, commit and push
+> I have exported once more to cover our final refinement. Commit it and Push all changes so far to github with the tags.
+
+**AI response:** checked the re-exported `session-01.txt` (it was saved over the existing file): no emails or account ids, and two home-directory paths from IDE notices replaced with `~`. Prompts up to #17 are present. Committed it, then pushed `main` and tags `m0`/`m1` to GitHub. Because this prompt became #18, the session-2 starter prompt now says to continue from #19.
+**Outcome:** accepted. This is the last prompt of session 1, after the final export, so only this log records it.
