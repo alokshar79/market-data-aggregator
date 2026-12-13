@@ -14,6 +14,8 @@ include(GoogleTest)
 add_executable(mda_tests
   unit/smoke_test.cpp
   unit/core/parser_test.cpp
+  unit/core/pending_publish_queue_test.cpp
+  unit/core/quote_book_test.cpp
   unit/core/validation_test.cpp
 )
 target_link_libraries(mda_tests PRIVATE mda_core mda_warnings GTest::gtest_main)
