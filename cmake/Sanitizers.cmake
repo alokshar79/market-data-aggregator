@@ -1,0 +1,10 @@
+# Applies the sanitizer selected by MDA_SANITIZER to every target defined after this point.
+if(MDA_SANITIZER STREQUAL "address")
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+  add_link_options(-fsanitize=address,undefined)
+elseif(MDA_SANITIZER STREQUAL "thread")
+  add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=thread)
+elseif(NOT MDA_SANITIZER STREQUAL "")
+  message(FATAL_ERROR "Unknown MDA_SANITIZER '${MDA_SANITIZER}' (use '', 'address' or 'thread')")
+endif()
