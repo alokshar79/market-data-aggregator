@@ -5,7 +5,10 @@ Take-home assignment: a C++17 market data aggregator. The interview will examine
 ## Where things are
 - `docs/requirements.md`: **the specification**. Requirement IDs (FR-n, NFR-n, V-n) are stable: never renumber them. A removed requirement is struck through and marked "removed in review".
 - `docs/roadmap.md`: milestones M0–M12, the checkpoint ritual, and the budget guard. Check `git tag` to see which milestones are finished.
-- `docs/time-log.md`: time spent per milestone. Add a row at the end of each milestone.
+- `docs/time-log.md`: time spent per milestone. Add a row when the user approves the milestone's commit, with two measured times (DD-19):
+  - **AI time:** the sum of the AI's turns in the milestone, each from the user's prompt to the AI's last message. Take it from the timestamps in the Claude Code session file (`~/.claude/projects/<project>/<session>.jsonl`).
+  - **Total time:** wall clock from the milestone's first prompt to the user's commit approval, including review and breaks.
+  - Never cut or adjust scope to fit the 8–10 h budget. Record the time actually taken.
 - `docs/learnings.md`: lessons collected across milestones. Imported below, so it is always loaded.
 - `ai-usage/`: the AI-usage records the brief requires (see below).
 

@@ -76,7 +76,7 @@ Dependency rule: `core` and `queue` have no I/O and no threads (requirements NFR
 | **M11** | *(Optional, only within budget)* Extensions | priority order: stale-quote expiry (`IClock` + TTL) → latency histogram from `recv_ns` → benchmark target | §11 | ≤1.0h |
 | **M12** | Submission | complete `docs/time-log.md`; list incomplete items and next steps; final transcript export; **clean clone builds and passes tests**; tag `submission-final`; push; send the repo link and final commit hash | brief §8, §11 | 0.5h |
 
-**Budget guard:** the core build (M1–M8) is about 8.5h. If it runs over, these are cut first: M11 entirely, then the reconnect backoff (FR-3) is reduced to a single retry. Every cut is documented as a known limitation, as the brief requires.
+**Budget:** the core build (M1–M8) was estimated at about 8.5h. ~~Budget guard: if it runs over, cut M11 entirely, then reduce the reconnect backoff (FR-3) to a single retry.~~ **Changed in review (DD-19):** no scope is cut or adjusted to fit the 8–10 h budget. The time actually taken is recorded in `docs/time-log.md`, whatever it is.
 
 ---
 
