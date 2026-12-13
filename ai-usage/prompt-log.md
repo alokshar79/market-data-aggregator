@@ -117,3 +117,11 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** found the export in the repo root under its default name (`2026-12-13-130744-….txt`); `session-01.txt` had not been replaced. Checked it: no emails or account ids. One local home-directory path, in an IDE "opened file" notice, was replaced with `~`. The first 80 KB match the earlier snapshot, and prompts #1–#15 are all present. Moved it over `ai-usage/transcripts/session-01.txt` (it now covers M0–M1 and the CLAUDE.md discussion) and committed it together with `CLAUDE.md`.
 **Outcome:** accepted. This is the last prompt of session 1. M2 starts in a new session.
+
+### #17 — 2026-12-13 — Keep learnings across milestones
+> Any learnings (arch, code, feed aggregation domain, Unit Tests) during developement onwards should be stored as skill or context so that context keep buidling over milestones and learning is not lost.
+>
+> Now add this instruction and give me prompt to start with new session.
+
+**AI response:** created `docs/learnings.md`, seeded with the lessons from M0–M1 under the headings Architecture, Domain, C++ and code, Unit tests, and Tooling and process. `CLAUDE.md` imports it (`@docs/learnings.md`) so every session loads it, and tells sessions to add learnings as they happen and to review them before each milestone's `docs(ai-usage)` commit, as part of the definition of done. The roadmap's checkpoint steps include it too. Chose an imported file over a skill: see [DD-12](design-decisions.md#dd-12-learnings-file-imported-by-claudemd-prompt-17). Gave a starter prompt for the M2 session.
+**Outcome:** accepted. This exchange happened after the session-1 export, so only this log records it.

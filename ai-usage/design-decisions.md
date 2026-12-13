@@ -175,3 +175,16 @@ The AI proposed these; I accepted them, subject to my review comments on require
 3. Add a `CLAUDE.md`, which every new session loads automatically, restating the process rules (review before commit, word-for-word prompt log, decision records, commit style, verification), so they don't depend on the previous conversation.
 
 **Trade-off:** a new session doesn't remember earlier conversations. This is reduced by keeping all context in the repo (requirements, roadmap, logs, CLAUDE.md).
+
+---
+
+## DD-12: Learnings file imported by CLAUDE.md (prompt #17)
+
+**My requirement:** learnings about architecture, code, the domain and unit tests must be stored "as skill or context" so knowledge builds up over the milestones and is not lost between sessions.
+**Options considered by the AI:**
+- A **Claude Code skill** (`.claude/skills/…`). A skill loads only when a task seems to match its description, so a lesson could be missed exactly when it matters. Skills suit repeatable procedures more than a growing body of knowledge.
+- **The assistant's private memory.** It is not in the repository, interviewers cannot see it, and it is tied to one machine.
+- **A file in the repo imported by `CLAUDE.md`** (`@docs/learnings.md`). It is loaded in every session, versioned in git, and readable by reviewers.
+
+**AI recommendation (accepted):** the imported file. Entries are tagged by milestone with a pointer to the evidence (file, FR or DD id). Wrong entries are corrected rather than left to contradict newer ones. Updating it is part of every milestone's definition of done.
+**Trade-off:** the file is loaded into every session, so it must stay short. If it grows too large, it can be split by heading into separate imported files.
