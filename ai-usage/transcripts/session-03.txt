@@ -1,0 +1,1334 @@
+
+❯ We're starting session 3 of this assignment. Read CLAUDE.md (and
+  docs/learnings.md, which it imports), then docs/roadmap.md and
+  docs/requirements.md. Check git log --oneline and git tag to confirm M0–M2
+  are done. The last prompt-log entry is #26 (it is uncommitted; include it in
+  the M3 docs(ai-usage) commit), so log this prompt as #27 and continue from
+  there.
+
+  Then start M3 (QuoteBook and PendingPublishQueue, single-threaded) as
+  described in roadmap §3. It covers FR-5 to FR-8, V-7, the crossed flag, the
+  per-instrument seq (§5.2) and the ordered conflation rules in requirements
+  §6.1. Build on the M2 types in include/mda/core/quote.hpp. Keep everything in
+  core: no threads, no I/O, and no dependency on the SPSC ring, which arrives
+  in M4.
+
+  Before writing code, give me a short plan for M3: files, public interfaces,
+  and the test cases you intend to write (table-driven where it fits, with
+  named rows as in M2). Raise any behaviour that the requirements leave open as
+  a question with your recommendation. Wait for my approval.
+
+● I'll start by reading the roadmap, the requirements, the M2 types and the
+  state of the repo.
+
+  Read 2 files, listed 1 directory, ran 1 shell command (ctrl+o to expand)
+
+● The repo is in the expected state: tags m0–m2 exist, and the only uncommitted
+  change is prompt #26. Before planning, I'll record this prompt as #27 and
+  check the last DD number.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● I've logged this prompt as #27. Here is the plan. No code is written yet.
+
+  M3 plan: QuoteBook and PendingPublishQueue
+
+  Files
+
+  ┌─────────────────────────────────────────────────┬───────────────────────┐
+  │                      File                       │       Contents        │
+  ├─────────────────────────────────────────────────┼───────────────────────┤
+  │                                                 │ QuoteBook (one        │
+  │ include/mda/core/quote_book.hpp,                │ instrument) and       │
+  │ src/core/quote_book.cpp                         │ QuoteBooks (the map   │
+  │                                                 │ of instruments, FR-8) │
+  ├─────────────────────────────────────────────────┼───────────────────────┤
+  │ include/mda/core/pending_publish_queue.hpp,     │ PendingPublishQueue   │
+  │ src/core/pending_publish_queue.cpp              │ (§6.1)                │
+  ├─────────────────────────────────────────────────┼───────────────────────┤
+  │ tests/unit/core/quote_book_test.cpp             │ table-driven          │
+  │                                                 │ scenarios             │
+  ├─────────────────────────────────────────────────┼───────────────────────┤
+  │ tests/unit/core/pending_publish_queue_test.cpp  │ ordering and          │
+  │                                                 │ conflation tests      │
+  ├─────────────────────────────────────────────────┼───────────────────────┤
+  │ src/CMakeLists.txt, tests/CMakeLists.txt        │ add the new files     │
+  └─────────────────────────────────────────────────┴───────────────────────┘
+
+  Everything stays in core: no threads, no I/O, and nothing from the M4 ring.
+
+  Public interfaces
+
+  enum class ApplyStatus : std::uint8_t { BestChanged, BestUnchanged, OutOfOrder
+  };
+
+  struct ApplyResult {
+    ApplyStatus status;
+    std::optional<BestQuoteUpdate> update;   // set only when status ==
+  BestChanged
+  };
+
+  class QuoteBook {                     // one instrument; owned by the
+  aggregator, no locks
+  public:
+    explicit QuoteBook(std::string instrument);
+    ApplyResult apply(Quote quote);     // V-7 check, store (FR-5), recompute
+  best (FR-6), emit (FR-7)
+    const std::string& instrument() const noexcept;
+    std::uint64_t seq() const noexcept;
+    std::size_t source_count() const noexcept;
+  private:
+    std::vector<Quote> quotes_;         // one per source, linear scan:
+  O(sources) as in §8
+    /* current best bid/offer (price, source, ts) */  std::uint64_t seq_ = 0;
+  };
+
+  class QuoteBooks {                    // instrument -> QuoteBook, created on
+  first quote (FR-8)
+  public:
+    ApplyResult apply(Quote quote);
+    const QuoteBook* find(std::string_view instrument) const;
+    std::size_t size() const noexcept;
+  };
+
+  class PendingPublishQueue {           // §6.1: FIFO of instruments + latest
+  update per instrument
+  public:
+    bool push(BestQuoteUpdate update);  // returns true if it conflated
+  (replaced in place, kept the slot)
+    template <class TryPush>            // bool(BestQuoteUpdate&): may move from
+  the update only when it returns true
+    std::size_t flush(TryPush&& try_push);                 // from the front,
+  stops at the first false
+    template <class TryPush>
+    bool publish(BestQuoteUpdate update, TryPush&& try_push); // flush, then
+  push directly only if nothing is pending
+    bool empty() const noexcept;  std::size_t size() const noexcept;
+  };
+
+  Design notes:
+  - How the queue reaches the ring. flush and publish take a try_push callable,
+    so PendingPublishQueue never depends on SpscRing. In M5 the aggregator will
+    pass [&](auto& u){ return ring.try_push(std::move(u)); }.
+  - A fast path that keeps the order. publish() skips the map when nothing is
+    pending and the ring has space. That is the common case. Rule 1 still holds,
+    because it flushes first and pushes directly only if the queue is then
+    empty.
+  - Who counts. apply reports a V-7 drop as OutOfOrder, and push reports
+    conflation as true. The M5 aggregator turns these into Stats counters. Stats
+    itself stays in M5.
+  - Mismatched instrument. If a quote's instrument differs from the book's, that
+    is a programming error, so it is an assert.
+
+  Tests
+
+  QuoteBookScenario
+
+  Table-driven, with named rows. Each row is a sequence of quotes and, for each
+  step, the expected status, best bid and source, best offer and source, crossed
+  flag and seq.
+
+  ┌───────────────────────────────────────────┬──────────────────────────────┐
+  │                    Row                    │        What it checks        │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ FirstQuoteCreatesBest                     │ the first quote sets the     │
+  │                                           │ best, and the first seq is 1 │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ HigherBidFromOtherSourceTakesBestBid      │ FR-6, bid side               │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ LowerOfferFromOtherSourceTakesBestOffer   │ FR-6, offer side             │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ WorkedExampleSection8                     │ the A/C/B example in §8      │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ NonBestSourceChangeEmitsNothing           │ FR-7                         │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ BestSourceWorsensFallsBackToNextBest      │ the best moves back to the   │
+  │                                           │ next source                  │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ SameSourceRequoteSamePricesEmitsNothing   │ no price or source change,   │
+  │                                           │ no update                    │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ TieOnBidEarlierTimestampWins              │ FR-6 tie-break, bid side     │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ TieOnOfferEarlierTimestampWins            │ FR-6 tie-break, offer side   │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ TieOnPriceAndTimestampSmallerSourceIdWins │ FR-6 second tie-break        │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ TieBreakSourceChangeAtSamePriceEmits      │ FR-7: a source change alone  │
+  │                                           │ is a change                  │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ OutOfOrderDropped                         │ V-7: the book is unchanged   │
+  │                                           │ and seq does not move        │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ OutOfOrderIsPerSource                     │ an old timestamp from B is   │
+  │                                           │ fine when only A is newer    │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ EqualTimestampLastValueWins               │ V-7 equal timestamp          │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ EqualTimestampSameValuesEmitsNothing      │ V-7 equal timestamp, nothing │
+  │                                           │  changes                     │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ CrossedAcrossSourcesFlagged               │ best bid from A above best   │
+  │                                           │ offer from B gives crossed=1 │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ LockedAcrossSourcesNotCrossed             │ bid == offer across sources  │
+  │                                           │ gives crossed=0              │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ UncrossesWhenSourceMoves                  │ the flag clears again        │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ SeqIncrementsOnlyOnEmit                   │ seq counts only emitted      │
+  │                                           │ updates                      │
+  ├───────────────────────────────────────────┼──────────────────────────────┤
+  │ UpdateCarriesTriggeringTimestamps         │ see Q1 below                 │
+  └───────────────────────────────────────────┴──────────────────────────────┘
+
+  QuoteBooks
+
+  - An instrument is created on its first quote, and find returns nullptr for an
+    unknown one.
+  - Each instrument has its own seq.
+  - A quote for one instrument never changes another.
+
+  PendingPublishQueue
+
+  These use a fake sink that has a capacity and records what it receives.
+
+  ┌─────────────────────────────────────┬────────────────────────────────────┐
+  │                Test                 │           What it checks           │
+  ├─────────────────────────────────────┼────────────────────────────────────┤
+  │ FlushEmptiesInFifoOrder             │ order out matches order in         │
+  ├─────────────────────────────────────┼────────────────────────────────────┤
+  │ Section61Example                    │ EURUSD 7, GBPUSD 3, EURUSD 8 comes │
+  │                                     │  out as EURUSD 8, then GBPUSD 3    │
+  ├─────────────────────────────────────┼────────────────────────────────────┤
+  │ ConflationKeepsSlot                 │ the update is replaced in place    │
+  │                                     │ and push returns true              │
+  ├─────────────────────────────────────┼────────────────────────────────────┤
+  │ AtMostOneEntryPerInstrument         │ the queue never grows past the     │
+  │                                     │ number of instruments              │
+  ├─────────────────────────────────────┼────────────────────────────────────┤
+  │ FlushStopsAtFirstFailureAndResumes  │ order is kept across a partial     │
+  │                                     │ flush                              │
+  ├─────────────────────────────────────┼────────────────────────────────────┤
+  │ FlushWithFullSinkLosesNothing       │ nothing is lost when the sink      │
+  │                                     │ accepts nothing                    │
+  ├─────────────────────────────────────┼────────────────────────────────────┤
+  │                                     │ the sink refuses after looking at  │
+  │ FailedPushDoesNotConsumeUpdate      │ the update, and the strings are    │
+  │                                     │ still intact                       │
+  ├─────────────────────────────────────┼────────────────────────────────────┤
+  │ ReaddedAfterFlushGoesToBack         │ an instrument flushed earlier      │
+  │                                     │ starts a new slot at the back      │
+  ├─────────────────────────────────────┼────────────────────────────────────┤
+  │ BusyInstrumentNotStarved            │ repeated conflations keep the      │
+  │                                     │ front slot                         │
+  ├─────────────────────────────────────┼────────────────────────────────────┤
+  │ PublishGoesDirectWhenNothingPending │ the fast path                      │
+  ├─────────────────────────────────────┼────────────────────────────────────┤
+  │                                     │ if the sink frees one slot, the    │
+  │ PublishNeverOvertakesPending        │ old entry goes first and the new   │
+  │                                     │ update queues behind it            │
+  └─────────────────────────────────────┴────────────────────────────────────┘
+
+  Open questions
+
+  1. What ts_ns and recv_ns go into a BestQuoteUpdate?
+     - Recommendation: the quote that triggered the update. recv_ns then
+       measures feed-to-publish latency for that tick (the §11 hook), and ts_ns
+       is the event time that caused the change.
+     - Alternative: the later timestamp of the best bid's quote and the best
+       offer's quote.
+  2. How do we read "ties go to the earliest timestamp" (FR-6)?
+     - Recommendation: read it literally, as time priority on the stored quote's
+       ts_ns. One consequence: if the best source quotes the same price again
+       with a newer timestamp, it can lose the best to another source at that
+       price with an older timestamp. That is a source change, so an update is
+       emitted.
+     - Alternative: the source that already holds the best keeps it on a tie
+       ("sticky"). This gives fewer updates but does not match the text.
+  3. Where does the instrument map (FR-8) live?
+     - Recommendation: a thin QuoteBooks class in core, so FR-8 is tested in M3
+       and the aggregator in M5 stays wiring only.
+     - Alternative: a map inside Aggregator in M5.
+  4. What is the first seq? Recommendation: 1. That leaves 0 to mean "never
+     published", and subscribers see the series 1, 2, 3, …
+
+  These follow from the requirements, so I am not asking about them:
+  - A quote that replaces another (an equal timestamp, or a non-best source) but
+    doesn't change the best emits nothing (FR-7).
+  - The crossed flag can only change when a price changes, so it never triggers
+    an update on its own.
+  - A dropped out-of-order quote never creates an instrument. It can't happen
+    anyway, because a drop needs a stored quote.
+
+  After approval, I'll implement, run debug, asan and tsan, the Clang build,
+  clang-format and clang-tidy, then summarise for your review before any commit.
+
+  Do you approve this M3 plan, including my recommended answers to the four open
+  questions?
+
+❯ Any way I can speak rather than typing the prompt?
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Yes. The simplest way, since you run VS Code on Windows, is Windows voice
+  typing:
+
+  1. Click into the Claude Code prompt box.
+  2. Press Win + H.
+  3. Speak. The text appears in the box as you talk. Say "period" or "comma" for
+     punctuation, or turn on auto-punctuation in the voice typing settings (the
+     gear icon).
+  4. Read the text, fix any errors, then press Enter.
+
+  This works in any text field, so it doesn't depend on Claude Code or WSL.
+  Technical words like QuoteBook, seq or SPSC often come out wrong, so you may
+  need to type those yourself.
+
+  For this project: the prompt log records prompts word for word as they arrive,
+  so a dictated prompt is logged exactly as transcribed. Check the text before
+  you press Enter, or tell me in the same prompt that it was dictated and I'll
+  note that in the log entry.
+
+  I've logged this question as prompt #28.
+
+  The M3 plan above is still waiting for your approval. Do you approve the M3
+  plan, including my recommended answers to the four open questions?
+
+❯ Lets discuss open questions one by one.
+
+  1. What ts_ns and recv_ns go into a BestQuoteUpdate?
+     what if both bid and ask change in one update. May be explain it bit more
+  to eliminate any ambiguity.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● First, why "both sides change in one update" is not ambiguous. One Quote
+  carries a bid and an offer from one source. One apply() call handles one quote
+  and emits at most one BestQuoteUpdate, even when the best bid and the best
+  offer both change. So every update has exactly one triggering quote.
+
+  The two fields mean different things:
+  - ts_ns: the event time, stamped by the source on the source's own clock.
+  - recv_ns: the time our feed handler received the quote, on our clock. It is
+    carried through for latency measurement (§11).
+
+  The options
+
+  - A (recommended): both fields come from the triggering quote. The update says
+    which event produced this image, and when we received it.
+  - B: ts_ns is the later timestamp of the best bid's quote and the best offer's
+    quote. recv_ns has no natural value under B.
+  - C: add separate bid_ts_ns and offer_ts_ns fields, one per side. This changes
+    the struct, the §5.2 wire format and the requirements.
+
+  Worked cases
+
+  All cases use EURUSD. The book starts as:
+  - A: 1.0841 / 1.0846, ts 100, recv 105
+  - C: 1.0840 / 1.0844, ts 200, recv 204
+
+  The best bid is 1.0841 (A) and the best offer is 1.0844 (C).
+
+  #: 1. Both sides change, both to the trigger
+  Triggering quote: B 1.0842 / 1.0843, ts 300, recv 302
+  New best: bid B, offer B
+  Option A: ts 300, recv 302
+  Option B: ts 300 (same)
+  ────────────────────────────────────────
+  #: 2. Only the bid changes
+  Triggering quote: B 1.0842 / 1.0845, ts 300, recv 302
+  New best: bid B, offer C (unchanged)
+  Option A: ts 300, recv 302
+  Option B: ts max(300, 200) = 300 (same here)
+  ────────────────────────────────────────
+  #: 3. Both sides change because the trigger leaves the best
+  Triggering quote: Book after case 1. B re-quotes 1.0839 / 1.0849, ts 500,
+    recv 502
+  New best: bid falls back to A (ts 100), offer falls back to C (ts 200)
+  Option A: ts 500, recv 502
+  Option B: ts max(100, 200) = 200
+  ────────────────────────────────────────
+  #: 4. Clock skew between sources
+  Triggering quote: As case 2, but C's clock runs ahead (C ts 900)
+  New best: bid B, offer C
+  Option A: ts 300, recv 302
+  Option B: ts 900
+
+  Case 3 is what decides it:
+  - Under B, the stream for EURUSD goes from ts 300 (case 1) back to ts 200,
+    even though something new just happened.
+  - Under B, recv_ns would have to be 204, from a tick received long ago. Any
+    latency measurement would then be wrong.
+  - Under A, the update shows the real cause: B pulled its quote at ts 500.
+
+  Case 4 shows that B compares timestamps from different sources' clocks, which
+  says nothing meaningful.
+
+  C is the only option that tells you how old each side's price is. In case 3 it
+  gives bid ts 100 and offer ts 200. That would help with the stale-quote
+  extension. But it still needs a trigger recv_ns for latency, and it changes
+  the requirements and the wire format. If the stale-quote extension (M11) ever
+  needs per-side timestamps, they can be added then.
+
+  Two more consequences of A
+
+  - Conflation: a conflated update carries the timestamps of the latest trigger,
+    because the whole update is replaced in place.
+  - Ordering: we promise no monotonic order for ts_ns within an instrument's
+    stream, because sources have different clocks. seq is the ordering key. I'll
+    state both in the doc comment in quote.hpp, roughly: "ts_ns is the event
+    time (source clock) of the quote whose arrival produced this best bid/offer,
+    and recv_ns is when that quote was received."
+
+  I've logged your question as prompt #29. Your decision goes in
+  design-decisions.md as a new DD.
+
+  Which do you choose: A (the triggering quote's timestamps, my recommendation),
+  B or C?
+
+❯ <ide_opened_file>The user opened the file
+  ~/git/market-data-aggregator/include/mda/core/quote.hpp in the
+  IDE. This may or may not be related to the current task.</ide_opened_file>
+
+❯ What approach was planned? Option A, how recv_ns can come from source? This
+  is at feedhandler side.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● You're right: recv_ns does not come from the source. My table made it look
+  that way, because it listed "recv 105" next to each source's quote. Here is
+  the precise version.
+
+  Where each field is set
+
+  Field: Quote::ts_ns
+  Set by: the source, as the 5th field on the wire
+  When: when the event happens at the source
+  Clock: the source's clock
+  ────────────────────────────────────────
+  Field: Quote::recv_ns
+  Set by: the feed handler (M6)
+  When: when it reads the line from the socket (§8, step 2: "stamp recv_ns =
+    T1")
+  Clock: our clock (steady_clock)
+
+  The feed handler writes recv_ns into the Quote before pushing it onto the
+  ingest queue. The Quote then carries it to the aggregator. In M3,
+  parse_quote_line leaves it at 0, and the tests set it by hand.
+
+  What option A means
+
+  When QuoteBook::apply(quote) emits an update, it copies two values from that
+  same Quote object:
+  - update.ts_ns = quote.ts_ns, the source's event time;
+  - update.recv_ns = quote.recv_ns, the moment our feed handler received the
+    line.
+
+  So recv_ns travels: feed handler stamps it → ingest queue → aggregator copies
+  it into the update → SPSC → publisher. The publisher compares it with "now"
+  just before send(). That difference is the in-process latency of one tick,
+  which the §11 benchmark extension measures.
+
+  What the requirements already plan
+
+  - §6 lists both ts_ns and recv_ns in BestQuoteUpdate.
+  - §8 has the feed handler stamp recv_ns.
+  - §11 says "recv_ns is carried end to end, so the publisher can histogram
+    latency."
+
+  This only makes sense if recv_ns is the triggering quote's value. So recv_ns
+  is already decided by the requirements.
+
+  The requirements never say what ts_ns in the update means. That is the only
+  open part of question 1. The choice is A (the trigger's event time) or B (the
+  later timestamp of the two best quotes). Case 3 in my previous message shows B
+  going backwards in time. Under A, the two fields always describe the same
+  event, so they stay consistent.
+
+  I've logged your question as prompt #30.
+
+  For ts_ns in BestQuoteUpdate, do you agree with option A (the triggering
+  quote's event time), so that both timestamps come from the same quote?
+
+❯ Agree with Option A.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I've recorded option A as DD-15 in design-decisions.md and logged your answer
+  as prompt #31.
+
+  Open question 2: how to read the FR-6 tie-break
+
+  FR-6 says: "Ties go to the earliest timestamp, then to the smaller source id."
+  A tie means two or more sources show the same best price on one side. The
+  rule says which source the update names as bid_src or offer_src. The same
+  logic applies on the offer side.
+
+  Example
+
+  EURUSD bids (offers ignored here):
+
+  ┌──────┬───────────────────┬─────────┬──────────────────┬───────────────┐
+  │      │                   │ Bids in │ Best bid under A │   Best bid    │
+  │ Step │       Event       │   the   │     (literal)    │   under B     │
+  │      │                   │  book   │                  │   (sticky)    │
+  ├──────┼───────────────────┼─────────┼──────────────────┼───────────────┤
+  │      │ A bids 1.0841, ts │ A       │ A (update, seq   │ A (update,    │
+  │ 1    │  100              │ 1.0841  │ 1)               │ seq 1)        │
+  │      │                   │ @100    │                  │               │
+  ├──────┼───────────────────┼─────────┼──────────────────┼───────────────┤
+  │ 2    │ B bids 1.0841, ts │ A @100, │ A, the earliest. │ A. No update  │
+  │      │  200              │  B @200 │  No update       │               │
+  ├──────┼───────────────────┼─────────┼──────────────────┼───────────────┤
+  │      │ A re-quotes: bid  │         │ B, now the       │ A keeps it.   │
+  │ 3    │ still 1.0841,     │ A @300, │ earliest. Update │ No update for │
+  │      │ offer moves, ts   │  B @200 │  (source         │  the bid side │
+  │      │ 300               │         │ changed, seq 2)  │               │
+  ├──────┼───────────────────┼─────────┼──────────────────┼───────────────┤
+  │ 4    │ B re-quotes       │ A @300, │ A. Update (seq   │ A             │
+  │      │ 1.0841, ts 400    │  B @400 │ 3)               │               │
+  └──────┴───────────────────┴─────────┴──────────────────┴───────────────┘
+
+  The options:
+  - A (recommended): literal time priority. Among the sources at the best price,
+    the one whose stored quote has the smallest ts_ns wins. If the timestamps
+    are equal, the smaller source id wins (byte-wise string comparison).
+  - B: sticky incumbent. The source that holds the best keeps it on a tie. A
+    newcomer takes it only with a strictly better price.
+  - C: arrival priority. Like A, but compare recv_ns (our clock) instead of
+    ts_ns.
+
+  Why I recommend A
+
+  - It matches the text of FR-6, which you have already reviewed.
+  - It is the order-book convention. At an exchange, amending an order loses its
+    place in the queue. In step 3, A re-quoting is "joining the price again",
+    so B, which has shown the price for longer, ranks first. The extra update is
+    correct information: the best bid's source really changed.
+  - The best is a pure function of the current quotes. You can work it out from
+    the book alone, without knowing the order in which quotes arrived. Rows like
+    TieOnBidEarlierTimestampWins are then simple to state and test. Under B,
+    the result depends on history. For example, after a restart or with a
+    different arrival order, the same book could name a different source.
+
+  The cost of A
+
+  - More updates. A source that re-quotes the same price can flip bid_src back
+    and forth with another source at that price, as in steps 3 and 4. Each flip
+    is a real source change, so FR-7 requires an update. Conflation (§6.1)
+    limits the load if this happens a lot.
+  - Clock skew. A compares ts_ns across sources, so it relies on the sources'
+    clocks, which is the weakness I raised against option B in question 1. It
+    matters less here:
+    - question 1 was about what we report, while here any deterministic rule is
+      acceptable;
+    - our simulator runs all sources on one host clock.
+
+    I'd add skew to §12 as a known limitation. C fixes it by using our own
+    clock, but it changes the wording of FR-6. It is the production alternative
+    I'd mention in design.md.
+
+  I've logged prompt #31 (your Option A decision). This question has no new
+  prompt yet.
+
+  For the FR-6 tie-break, which do you choose: A (literal time priority on
+  ts_ns, my recommendation), B (sticky incumbent) or C (arrival priority on
+  recv_ns)?
+
+❯ lets discuss - How do we read "ties go to the earliest timestamp" (FR-6)?
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Thinking about it more, I'm changing my recommendation. Here is why.
+
+  The phrase hides three choices
+
+  "Ties go to the earliest timestamp" leaves three things open:
+  1. Which clock? The source's ts_ns, or our recv_ns.
+  2. The timestamp of what? The source's last quote, or the moment the source
+     started showing this price.
+  3. Per quote or per side? One quote carries a bid and an offer. Should a
+     change to the offer affect the bid's priority?
+
+  My option A answered these as: ts_ns, last quote, per quote. Point 3 is where
+  A goes wrong. In step 3 of my example, A's bid did not change at all: only its
+  offer moved. Yet A lost priority on the bid side. My exchange analogy was
+  also wrong. At an exchange, an order loses its place in the queue only when
+  its price changes (or its size grows). Re-stating the same price keeps its
+  place.
+
+  Option D: per-side time at price (new recommendation)
+
+  For each stored source quote, keep two extra timestamps:
+  - bid_since_ns: the ts_ns at which this source started showing its current bid
+    price;
+  - offer_since_ns: the same for the offer side.
+
+  When a new quote from the source is stored, each side is handled on its own:
+  - Same price as before on that side: keep the old since. The side keeps its
+    priority.
+  - Different price: since = quote.ts_ns. The side goes to the back.
+
+  On a tie, the side with the smaller since wins. If the since values are also
+  equal, the smaller source id wins.
+
+  The same example, all four readings
+
+  Step: 1
+  Event: A bids 1.0841, ts 100
+  A (last quote): A
+  B (sticky): A
+  C (recv_ns): A
+  D (time at price, per side): A (since 100)
+  ────────────────────────────────────────
+  Step: 2
+  Event: B bids 1.0841, ts 200
+  A (last quote): A
+  B (sticky): A
+  C (recv_ns): A
+  D (time at price, per side): A (100 < 200)
+  ────────────────────────────────────────
+  Step: 3
+  Event: A re-quotes: bid still 1.0841, offer moves, ts 300
+  A (last quote): B, flip and update
+  B (sticky): A
+  C (recv_ns): B, flip
+  D (time at price, per side): A: bid unchanged, keeps since 100. No update
+    for the bid side
+  ────────────────────────────────────────
+  Step: 4
+  Event: A moves its bid to 1.0842, ts 400, then back to 1.0841 at ts 500
+  A (last quote): …
+  B (sticky): A (incumbent)
+  C (recv_ns): …
+  D (time at price, per side): B: A re-joined the price at 500, and B has been
+    there since 200
+
+  D behaves like B in step 3, but it is still defined only by the stored state,
+  not by who happened to hold the best before. Step 4 shows the difference:
+  under B, A stays best because it was the incumbent. Under D, B wins because it
+  has shown the price longer. That is fair, and you can work it out from the
+  book alone.
+
+  Why D
+
+  - It matches the words "earliest timestamp" in their natural trading meaning:
+    whoever has shown that price the longest.
+  - No false flips. The best source changes only when a price really moves, so
+    FR-7 emits fewer updates and every one is real information.
+  - Simple to test. The best is computed only from the stored quotes plus their
+    since values, so the table-driven rows stay simple.
+  - Low cost. Two int64 values per stored source quote, and one comparison per
+    side when storing.
+
+  Points that still need settling
+
+  - Clock skew. D still compares ts_ns across sources. Our simulator runs all
+    sources on one host clock, so this is a §12 limitation. recv_ns in place of
+    ts_ns is the documented alternative.
+  - Equal timestamp (V-7, last value wins). If the price on a side is unchanged,
+    since is kept. If it changed, since becomes the same ts. That follows the
+    same rule.
+  - Wording. I'd make FR-6 more precise without renumbering it: "Ties go to the
+    source that has quoted that price the longest (earliest ts_ns at which it
+    started quoting it on that side), then to the smaller source id."
+
+  These are internal fields of QuoteBook, so neither Quote nor BestQuoteUpdate
+  changes.
+
+  I've logged your question as prompt #32, including the change in my
+  recommendation.
+
+  For the FR-6 tie-break, do you choose D (per-side time at price, my new
+  recommendation, with the FR-6 wording made more precise), or one of A, B or C?
+
+❯ For aggregator, what does matter is offering the best price. No complexity
+  need to be added for case of tie. in case of tie choose the first source.
+  Thats it.
+
+∷ Interrupted · What should Claude do instead?
+
+❯ For aggregator, what does matter is offering the best price. No complexity
+  need to be added for case of tie. in case of tie choose the first source.
+  Thats it. If any issues with this approach, highlight them.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Agreed. Prices are what matter, so there will be no timestamp-based tie-break.
+  Here are the issues to settle before I write code.
+
+  1. "First source" can mean two things
+
+  Reading: (a) First to reach the price keeps it (sticky)
+  Rule: If the source that holds the best is still at the best price, it keeps
+    it. A newcomer must strictly improve the price to take it.
+  Code: Scan with a strict > (< for offers), plus one check: "is the current
+    holder still at the best price?" About 3 lines.
+  ────────────────────────────────────────
+  Reading: (b) First in scan order
+  Rule: Scan the sources in the order they were first seen for this
+    instrument, and take the first one at the best price.
+  Code: Scan with a strict > only. No extra state.
+
+  They differ in one situation. Suppose B holds the best bid at 1.0842, and A
+  (seen before B) then joins at 1.0842:
+  - (a): B keeps it. No update.
+  - (b): A takes it. An update is emitted with the same price and only bid_src
+    changed (FR-7 counts a source change as a change).
+
+  Reading (b) contradicts your point: it adds an update that offers no better
+  price. I recommend (a).
+
+  Under (a), there is one more case. When the holder leaves the price and
+  several sources are tied at the new best price, which one is "first"? Without
+  timestamps we can't know who got there first. So the fallback is scan order
+  (first seen for this instrument). This only happens when the holder moves
+  away, never on a plain re-quote.
+
+  2. The named source can differ between runs
+
+  The feed handlers run on separate threads. Which tied source reached the price
+  "first" depends on the order in which their quotes enter the ingest queue,
+  and that order can differ between runs.
+  - Prices are always the same.
+  - bid_src and offer_src can differ on ties.
+
+  This is acceptable for an aggregator, but:
+  - M3 unit tests are unaffected, because they control the input order.
+  - The M8 end-to-end test must check prices, not sources, where ties are
+    possible. The simulator's random walk could easily produce ties.
+
+  I'll note this in §12 as a known limitation.
+
+  3. FR-6 changes, which means a requirements edit
+
+  The current text ("earliest timestamp, then smaller source id") will no longer
+  match the code. I'll change FR-6's wording in place and mark it "changed in
+  review". The ID stays, as CLAUDE.md requires. Proposed wording:
+
+  ▎ Ties go to the source that reached that price first: the source holding the
+  ▎ best keeps it until another source strictly improves on it or the holder
+  ▎ moves away. If the holder moves away and several sources tie, the first one
+  ▎ seen for that instrument wins.
+
+  I'll also update §14 and record the decision as DD-16, listing the options I
+  offered (A to D) and noting that you overrode my recommendation with a simpler
+  rule.
+
+  4. What goes away
+
+  - The clock-skew concern for tie-breaks, since no ts_ns comparison is made
+    across sources.
+  - The test rows TieOn…EarlierTimestampWins and …SmallerSourceIdWins. They are
+    replaced by:
+    - NewcomerAtSamePriceDoesNotTakeBest: no update;
+    - HolderLeavesTieGoesToFirstSeen: the scan-order fallback;
+    - StrictImprovementTakesBest.
+
+  ts_ns is still used for V-7 (out-of-order rejection within one source) and in
+  the update (DD-15). Neither changes.
+
+  I've logged your message as prompts #33 (the interrupted one) and #34.
+
+  Which reading of "first source" do you choose: (a) the source that reached the
+  price first keeps the best (my recommendation), or (b) the first source in
+  scan order? And do you approve the proposed FR-6 wording?
+
+❯ Yes lets go with option A. That is if new price is not better, stick to old
+  source in case of tie.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Option A is now recorded:
+  - DD-16 in design-decisions.md lists all the options, my recommendation and
+    how you overrode it.
+  - FR-6 in docs/requirements.md has its new rule. It is marked "changed in
+    review", the old text is struck through, and the ID is unchanged.
+  - §14 has a new row 4 for this decision.
+  - §12 now lists the limitation that the source named on a tie can differ
+    between runs.
+
+  Your answer is logged as prompt #35.
+
+  The tie-break will work like this:
+
+  ┌─────────────────────────────────────────┬───────────────────────────────┐
+  │                Situation                │            Result             │
+  ├─────────────────────────────────────────┼───────────────────────────────┤
+  │ A newcomer strictly improves the price  │ It takes the best.            │
+  ├─────────────────────────────────────────┼───────────────────────────────┤
+  │ A newcomer matches the price            │ The holder keeps the best. No │
+  │                                         │  update.                      │
+  ├─────────────────────────────────────────┼───────────────────────────────┤
+  │ The holder moves away, and several      │ The first source seen for     │
+  │ sources tie at the new best price       │ that instrument wins.         │
+  └─────────────────────────────────────────┴───────────────────────────────┘
+
+  Open question 3: where does the instrument map (FR-8) live?
+
+  FR-8 says an instrument is created when its first valid update arrives.
+  Something has to own the map from instrument to QuoteBook.
+  - 3a (recommended): a thin QuoteBooks class in core. It holds an
+    unordered_map<string, QuoteBook>, and apply(quote) creates the book if it is
+    missing, then calls into it. That is about 20 lines.
+    - FR-8 gets tested now, in M3, with no threads.
+    - The M5 Aggregator stays as wiring only (pop from the queue, apply,
+      publish).
+    - The M7 publisher's SNAPSHOT does not read this map: it keeps its own cache
+      of the latest view (§4). So QuoteBooks is only ever touched by the
+      aggregator thread.
+  - 3b: put the map inside Aggregator in M5. This saves one small class, but
+    FR-8 stays untested until M5, and M5's core gets bigger.
+
+  Open question 4: what is the first seq?
+
+  - 4a (recommended): 1. The first update for an instrument carries seq=1, then
+    2, 3 and so on. seq=0 never appears on the wire, so code can use 0 to mean
+    "never published" (for example, the publisher's cache entry before the first
+    update).
+  - 4b: 0. Zero-based. Then a default-constructed BestQuoteUpdate, which also
+    has seq=0, cannot be told apart from a real first update.
+
+  seq increments only when an update is emitted, never on a V-7 drop or an
+  unchanged best. A conflated update keeps the seq it was given when computed,
+  so the gap is visible to subscribers (§5.2).
+
+  Do you approve 3a (a QuoteBooks class in core) and 4a (the first seq is 1)?
+
+❯ agree with QuoteBooks in core and first seq as 1
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've recorded both as DD-17 and logged your answer as prompt #36. All four
+  open questions are now settled.
+
+  Revised M3 plan
+
+  ┌──────────┬───────────────────────────────────────────────────────────────┐
+  │ Decision │                         What it means                         │
+  ├──────────┼───────────────────────────────────────────────────────────────┤
+  │ DD-15    │ BestQuoteUpdate.ts_ns and recv_ns come from the quote that    │
+  │          │ triggered the update.                                         │
+  ├──────────┼───────────────────────────────────────────────────────────────┤
+  │          │ On a price tie, the source holding the best keeps it. Only a  │
+  │ DD-16    │ strictly better price takes the best. When the holder moves   │
+  │          │ away and several sources tie, the first one seen for the      │
+  │          │ instrument wins.                                              │
+  ├──────────┼───────────────────────────────────────────────────────────────┤
+  │          │ QuoteBooks (the instrument map, FR-8) lives in core. The      │
+  │ DD-17    │ first seq is 1, and it increments only when an update is      │
+  │          │ emitted.                                                      │
+  └──────────┴───────────────────────────────────────────────────────────────┘
+
+  Files and interfaces: as in the first plan, except that QuoteBook no longer
+  needs timestamps for ties.
+  - quote_book.hpp/.cpp: ApplyStatus, ApplyResult, QuoteBook, QuoteBooks.
+  - pending_publish_queue.hpp/.cpp: push, flush(try_push), publish(update,
+    try_push), empty, size.
+  - Two test files, and the CMake additions.
+
+  QuoteBook test rows: the earlier list, with the three timestamp tie-break rows
+  replaced by:
+  - NewcomerAtSamePriceDoesNotTakeBest
+  - StrictImprovementTakesBest
+  - HolderLeavesTieGoesToFirstSeen
+
+  Unchanged: the QuoteBooks and PendingPublishQueue tests from the first plan.
+
+  After implementing, I'll check:
+  - the debug, asan and tsan presets;
+  - the Clang build;
+  - clang-format and clang-tidy;
+  - that docs/learnings.md is updated.
+
+  Then I'll summarise for your review. I won't commit before you approve.
+
+  Shall I start implementing M3 with this plan?
+
+❯ yes, go ahead and implement M3
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Plan approved, so I'm implementing M3 now. First I'll update the timestamp doc
+  comments in quote.hpp (DD-15).
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Write(include/mda/core/quote_book.hpp)  ⎿  Wrote 71 lines to include/mda/core/quote_book.hpp
+       1 #pragma once
+       2
+       3 #include "mda/core/quote.hpp"
+       4
+       5 #include <cstddef>
+       6 #include <cstdint>
+       7 #include <optional>
+       8 #include <string>
+       9 #include <unordered_map>
+      10 #include <vector>
+     … +61 lines (ctrl+o to expand)
+
+● Write(src/core/quote_book.cpp)
+  ⎿  Wrote 93 lines to src/core/quote_book.cpp
+      1 #include "mda/core/quote_book.hpp"
+      2
+      3 #include <algorithm>
+      4 #include <cassert>
+      5 #include <iterator>
+      6 #include <utility>
+      7
+      8 namespace mda {
+      9 namespace {
+     … +84 lines (ctrl+o to expand)
+
+● The old best prices were being read after the new quote was saved, so a
+  re-quote from the best source would be missed. I'm capturing them before the
+  store step. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the pending-publish queue.
+
+● Write(include/mda/core/pending_publish_queue.hpp)
+  ⎿  Wrote 77 lines to include/mda/core/pending_publish_queue.hpp
+       1 #pragma once
+       2
+       3 #include "mda/core/quote.hpp"
+       4
+       5 #include <cassert>
+       6 #include <cstddef>
+       7 #include <deque>
+       8 #include <string>
+       9 #include <unordered_map>
+      10 #include <utility>
+     … +67 lines (ctrl+o to expand)
+
+● Write(src/core/pending_publish_queue.cpp)
+  ⎿  Wrote 14 lines to src/core/pending_publish_queue.cpp
+       1 #include "mda/core/pending_publish_queue.hpp"
+       2
+       3 namespace mda {
+       4
+       5 bool PendingPublishQueue::push(BestQuoteUpdate update) {
+       6   const auto [it, inserted] = latest_.try_emplace(update.instrum
+         ent);
+       7   it->second = std::move(update);
+       8   if (inserted) {
+       9     order_.push_back(it->first);
+     … +5 lines (ctrl+o to expand)
+
+● Now the tests. First the table-driven QuoteBook scenarios.
+
+● Write(tests/unit/core/quote_book_test.cpp)
+  ⎿  Wrote 307 lines to tests/unit/core/quote_book_test.cpp
+       1 #include "mda/core/quote_book.hpp"
+       2
+       3 #include <cstddef>
+       4 #include <cstdint>
+       5 #include <ostream>
+       6 #include <string>
+       7 #include <utility>
+       8 #include <vector>
+       9
+      10 #include <gtest/gtest.h>
+     … +297 lines (ctrl+o to expand)
+
+● Next, the PendingPublishQueue tests, which use a fake ring.
+
+● Write(tests/unit/core/pending_publish_queue_test.cpp)
+  ⎿  Wrote 229 lines to tests/unit/core/pending_publish_queue_test.cpp
+      1 #include "mda/core/pending_publish_queue.hpp"
+      2
+      3 #include <cstddef>
+      4 #include <cstdint>
+      5 #include <string>
+      6 #include <utility>
+      7 #include <vector>
+      8
+      9 #include <gtest/gtest.h>
+     … +220 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The build fails with -Wmissing-field-initializers on partial aggregate
+  initialisation in the tests. I'll fix it with a constructor for FakeRing and a
+  helper for the status-only expectations.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 158 tests pass in debug. Before running the other presets, I'll check that
+  the tests really catch the key rules. I'll briefly break the code in two ways
+  and confirm that tests fail.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Both deliberate bugs were caught by the tests, and the code is restored. Now
+  the asan and tsan presets, the Clang build, formatting and clang-tidy.
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● asan, tsan and the Clang build are clean. The new files only need formatting,
+  so I'll apply clang-format and look at how the test table comes out.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Formatting is clean, and the table is still readable. Now clang-tidy on the
+  changed .cpp files.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● clang-tidy reports nothing in our code. The 28 NOLINT suppressions are inside
+  GoogleTest. Next, the docs. I'll look at how M2 was recorded first.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the milestone docs: roadmap row, time log, learnings and the review log.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Formatting changed the source after the sanitizer runs, so I'll run all three
+  presets and the Clang build once more on the final code.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● M3 is implemented and all checks pass. Nothing is committed yet.
+
+  What I built
+
+  QuoteBook and QuoteBooks in quote_book.hpp and quote_book.cpp:
+  - Storage: the latest quote per source, kept in a vector in first-seen order.
+    The best is recomputed by a linear scan on every new quote.
+  - Out-of-order rule (V-7): an older timestamp is dropped as OutOfOrder. An
+    equal timestamp replaces the stored quote.
+  - Ties (DD-16): the scan starts from the current holder and only a strictly
+    better price replaces it. When the holder moves away, the first source seen
+    wins.
+  - When an update goes out: only if the best price or source changes on either
+    side. Its seq starts at 1, and its timestamps come from the triggering quote
+    (DD-15).
+  - QuoteBooks creates a book on the first quote for an instrument (FR-8).
+
+  PendingPublishQueue in pending_publish_queue.hpp:
+  - It holds a FIFO of instruments plus the latest pending update for each.
+  - push conflates in place: the instrument keeps its slot.
+  - flush(try_push) stops at the first refusal.
+  - publish() flushes first, then sends the new update straight to the ring only
+    if nothing is pending.
+  - It has no dependency on the M4 ring: it takes a try_push function that may
+    move from the update only when it accepts it.
+
+  Tests: 45 new, 158 in total.
+  - 26 named scenario rows in quote_book_test.cpp. On every step they also check
+    that seq doesn't move without an update and that the timestamps come from
+    the trigger.
+  - 5 QuoteBook/QuoteBooks tests.
+  - 14 queue tests with a fake ring in pending_publish_queue_test.cpp, including
+    the §6.1 example.
+
+  Checks
+
+  - Build and tests: the debug, asan and tsan presets all pass (158/158), with
+    no warnings. The Clang build is clean.
+  - Static checks: clang-format and clang-tidy are clean.
+  - Mutation check: to confirm the tests catch the key rules, I briefly broke
+    the code twice and then restored it.
+    - Non-sticky ties (>=) made 7 tie rows fail.
+    - Reading the old prices after storing made 4 rows fail.
+
+  Worth looking at
+
+  - A bug I caught while writing the code: my first draft read the old best
+    prices after storing the new quote. A price change by the source holding the
+    best would then have been missed. It is fixed, it is covered by the
+    mutation check, and it is in the learnings.
+  - The FR-6 change is already in requirements.md: the new rule is marked
+    "changed in review" with the old text struck through, and §12 and §14 have
+    new entries.
+  - Docs updated:
+    - learnings: 10 new M3 bullets;
+    - roadmap: the M3 row;
+    - time log: about 1.0 h for M3 is my estimate, so please correct it if it's
+      wrong;
+    - review log: the M3 section has "My review: pending" until you've reviewed;
+    - design decisions: DD-15 to DD-17;
+    - prompt log: entries #27–#37.
+
+  Proposed commits (after your approval)
+
+  1. docs: amend FR-6 tie-break (changed in review)
+  2. feat(core): add QuoteBook and QuoteBooks (also covers the quote.hpp doc
+     comments)
+  3. feat(core): add PendingPublishQueue
+  4. test(core): add QuoteBook scenario table and PendingPublishQueue tests
+  5. docs: update learnings, roadmap and time log for M3
+  6. docs(ai-usage): record M3 (includes the uncommitted #26)
+
+  There will be no tag or push until you ask.
+
+  Shall I make these six commits for M3?
+
+❯ <ide_selection>The user selected the lines 62 to 63 from
+  ~/git/market-data-aggregator/src/core/quote_book.cpp:
+   const bool changed = first_quote || best_bid_ != old_bid || best_offer_ !=
+  old_offer ||
+                         bid.bid != old_bid_price || offer.offer !=
+  old_offer_price;
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ Reviewing fuction  - quote_book.cpp:: ApplyResult QuoteBook::apply(Quote
+  quote) {
+
+  Want to simplify this condition -
+
+   const bool changed = first_quote || best_bid_ != old_bid || best_offer_ !=
+  old_offer ||
+                         bid.bid != old_bid_price || offer.offer !=
+  old_offer_price;
+
+  I think it should be enough. Do you see any issues with it? Why to check
+  change in source. bottom line is if price changed , best quote is changed!
+
+   const bool changed = first_quote || bid.bid != old_bid_price || offer.offer
+  != old_offer_price;
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Your version is simpler, and it would be enough if the best source could only
+  change together with the price. But under the tie rule we chose in DD-16, the
+  source can change while the price stays the same. To check, I tried your
+  condition as a temporary change: exactly one test failed,
+  HolderLeavesSamePriceGoesToOtherSource. The code is restored, and all 158
+  tests pass again.
+
+  The case it misses
+
+  ┌──────┬───────────┬──────────────────┬──────────────────┬───────────────┐
+  │ Step │   Event   │     Best bid     │  Your condition  │   Current     │
+  │      │           │                  │                  │   condition   │
+  ├──────┼───────────┼──────────────────┼──────────────────┼───────────────┤
+  │ 1    │ A bids    │ 1.0842 (A)       │ update, seq 1    │ update, seq 1 │
+  │      │ 1.0842    │                  │                  │               │
+  ├──────┼───────────┼──────────────────┼──────────────────┼───────────────┤
+  │ 2    │ B bids    │ 1.0842 (A): A    │ no update        │ no update     │
+  │      │ 1.0842    │ holds it, tie    │                  │               │
+  ├──────┼───────────┼──────────────────┼──────────────────┼───────────────┤
+  │      │ A drops   │ 1.0842 (B): B    │ no update: the   │ update, seq   │
+  │ 3    │ to 1.0841 │ was already at   │ price is         │ 2, bid_src=B  │
+  │      │           │ that price       │ unchanged        │               │
+  └──────┴───────────┴──────────────────┴──────────────────┴───────────────┘
+
+  After step 3, subscribers still see 1.0842 from A, but A no longer bids
+  1.0842. The published image names a source that isn't quoting that price. The
+  wrong attribution stays until some later price change happens to trigger an
+  update.
+
+  Why the source matters
+
+  - The source is part of the image. Each update carries bid_src and offer_src
+    (§5.2). In a real aggregator, a consumer uses them to decide where to send
+    an order. Sending it to A at 1.0842 would fail.
+  - FR-7 asks for it. It says an update is emitted when the best bid or offer
+    "(price or source) changes", and the test row checks exactly that.
+  - It costs almost nothing: two integer comparisons.
+
+  Options
+
+  - Keep the source check (recommended). This is the current code.
+  - Use price only (your version). This also means amending FR-7, removing the
+    test row, and documenting in §12 that bid_src/offer_src can be out of date
+    until the next price change.
+
+  A smaller simplification: first_quote could also be dropped. On the first
+  quote the old prices are 0.0, and validation (V-4) guarantees real prices are
+  greater than 0, so the price comparison already fires. I'd keep it anyway,
+  because it states the intent directly instead of relying on a rule enforced
+  elsewhere.
+
+  I've logged your review comment as prompt #38.
+
+  Shall I keep the source check in the condition, or switch to price only and
+  amend FR-7?
+
+❯ <ide_selection>The user selected the lines 20 to 20 from
+  ~/git/market-data-aggregator/include/mda/core/quote.hpp:
+  BestQuoteUpdate
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ I see our bestQuoteUpdate have bid_src and ask_src. Then keeping them up to
+  date is mandatory. Lets keep it as your original condition. I think in real
+  word these sources might not be requried in BestQuoteUpdate. But for this
+  assignment lets carry on with as it is now.
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The condition stays as it was, and the code is unchanged. I've recorded the
+  decision and your note:
+  - DD-18 in design-decisions.md records your proposal, the failing test row and
+    your decision. It also notes the follow-up for design.md in M9: a
+    production feed might not publish sources, and then an update could be sent
+    on price changes only.
+  - Review log: the M3 section now lists this under "Changes I proposed and
+    dropped".
+  - Learnings: one new bullet: if a field is published, a change to it must
+    trigger an update.
+  - Prompt log: your comments are entries #38 and #39. I also filled in the
+    final outcomes of earlier entries that were still marked pending (#27, #29,
+    #30, #32, #34).
+
+  The new source files now show as added in git status, so you've probably
+  staged them for your review. That doesn't affect the commits, because each one
+  names its files explicitly.
+
+  The six commits are as proposed before:
+  1. docs: amend FR-6 tie-break (changed in review)
+  2. feat(core): add QuoteBook and QuoteBooks
+  3. feat(core): add PendingPublishQueue
+  4. test(core): add QuoteBook scenario table and PendingPublishQueue tests
+  5. docs: update learnings, roadmap and time log for M3
+  6. docs(ai-usage): record M3, which includes prompt entries #26–#39 and DD-15
+     to DD-18
+
+  The review log still says "My review: pending". When you approve, I'll change
+  it to say that you reviewed QuoteBook::apply and that your proposal is
+  recorded as DD-18. Please also confirm or correct the ~1.0 h for M3 in the
+  time log.
+
+  Do you approve these six commits for M3, with no tag and no push?
+
+❯ <ide_opened_file>The user opened the file
+  ~/git/market-data-aggregator/tests/unit/core/quote_book_test.cpp
+  in the IDE. This may or may not be related to the current
+  task.</ide_opened_file>
+
+❯ yes, commit M3, time estimate is like 2 hrs
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the commits. The user's staging is reset first; the working tree is
+  unchanged. Each commit is staged explicitly, so commits 2 and 3 each list only
+  their own source file in src/CMakeLists.txt.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Working tree is clean. Now I'll check that each code commit builds on its own,
+  using throwaway worktrees in the scratchpad.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've committed M3 as six commits on main. I haven't tagged or pushed anything.
+
+  ┌────────────────────┬────────────────────────────────────────────────────┐
+  │       Commit       │                      Content                       │
+  ├────────────────────┼────────────────────────────────────────────────────┤
+  │ 222de20 docs       │ FR-6 amendment ("changed in review"), plus the §12 │
+  │                    │  and §14 entries                                   │
+  ├────────────────────┼────────────────────────────────────────────────────┤
+  │ 74aa289 feat(core) │ QuoteBook, QuoteBooks and the BestQuoteUpdate      │
+  │                    │ timestamp doc comments                             │
+  ├────────────────────┼────────────────────────────────────────────────────┤
+  │ e80415b feat(core) │ PendingPublishQueue                                │
+  ├────────────────────┼────────────────────────────────────────────────────┤
+  │ 8006dc1 test(core) │ the scenario table and the queue tests             │
+  ├────────────────────┼────────────────────────────────────────────────────┤
+  │ 654d813 docs       │ learnings, the roadmap's M3 row, and the time log  │
+  │                    │ with M3 at about 2 h                               │
+  ├────────────────────┼────────────────────────────────────────────────────┤
+  │ aa934ee            │ prompts #26–#40, DD-15 to DD-18, and the M3        │
+  │ docs(ai-usage)     │ review-log section                                 │
+  └────────────────────┴────────────────────────────────────────────────────┘
+
+  Checks:
+  - The two feat commits each build on their own. Each one lists only its own
+    source file in src/CMakeLists.txt, so neither depends on a later commit.
+  - The final state is what passed earlier: debug, asan and tsan, the Clang
+    build, formatting and clang-tidy.
+  - I reset your staged files before committing. The working tree was not
+    touched and is now clean.
+
+  Budget: M3 took about 2 h against the 1 h estimate, so the total is about 4.75
+  h. The remaining core estimate for M4–M8 is about 6 h, which puts the project
+  near 10.75 h, just over the 10 h ceiling. The roadmap's budget guard drops
+  M11 (the optional extensions) first, and that would bring it back within
+  budget. Nothing needs deciding now, but keep it in mind before M4.
+
+  Still to do before the session ends: a tag and a push when you ask, and the
+  session-03 transcript (/export), which I'll check for personal data before it
+  is committed.
+
+  Should I tag m3 and push main and the tag to GitHub?
+
+❯ You can count the both times - your dev time and total time when I say
+  commit. Do not adjust/drop anything to fit total taken time within 10 hours.
+  Whatever it takes it takes.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The Claude Code session file records a timestamp for every message, so I can
+  measure M3 exactly instead of estimating.
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● The session log puts M3 at 12 minutes of AI working time (about 6 for the
+  implementation) and 3 h 28 min total including your review. I'm restructuring
+  the time log, updating the roadmap's budget guard and CLAUDE.md, and recording
+  the decision as DD-19 next. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● I've updated the docs. Here are the measured times for M3:
+
+  ┌───────────────────────────────────────┬─────────────────────────────────┐
+  │                Measure                │               M3                │
+  ├───────────────────────────────────────┼─────────────────────────────────┤
+  │ AI time (my turns, from your prompt   │ 12 min, of which 6 min was the  │
+  │ to my last message)                   │ implementation                  │
+  ├───────────────────────────────────────┼─────────────────────────────────┤
+  │ Total time (first prompt 16:29 →      │ 3 h 28 min                      │
+  │ "commit M3" at 19:57 UTC)             │                                 │
+  └───────────────────────────────────────┴─────────────────────────────────┘
+
+  Both come from the message timestamps in the Claude Code session file. The
+  measured total replaces the ~2 h estimate. The total so far is now about 6.2
+  h. M0–M2 are still single estimates, because they were recorded before this
+  rule.
+
+  Changes, not yet committed:
+  - docs/time-log.md: separate AI time and Total time columns, with a note on
+    how each is measured.
+  - docs/roadmap.md: the budget guard (cut M11, reduce the backoff) is struck
+    through and marked "changed in review". Nothing is cut to fit the budget.
+  - CLAUDE.md: the time-log rule now says how to measure both times and never to
+    cut scope for the budget, so future sessions follow it.
+  - docs/learnings.md: one bullet on measuring time from the session file.
+  - AI-usage records: your instruction is prompt #41, and the decision is DD-19.
+
+  I'd make two commits: docs: measure AI and total time per milestone, drop the
+  budget guard (DD-19) (CLAUDE.md, roadmap, time log, learnings), then
+  docs(ai-usage): record prompt #41 and DD-19.
+
+  The older session files would also let me measure M0–M2 instead of keeping the
+  estimates, but that's optional.
+
+  Shall I make these two commits, then tag m3 and push main and the tag to
+  GitHub?
+
+❯ yes commit, tag m3 and push
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● M3 is finished. I committed the two docs changes, tagged m3 and pushed main
+  and the tag to GitHub.
+
+  - New commits:
+    - 6feb9f7 docs: time measurement and dropping the budget guard (DD-19)
+    - 4836d0b docs(ai-usage): prompts #41–#42 and DD-19
+  - Tag: m3 is on 4836d0b, so it includes the DD-19 changes as well as the M3
+    code.
+  - Push: main went from 3134745 to 4836d0b. The working tree is clean.
+
+  Before the session ends: run /export and save it as
+  ai-usage/transcripts/session-03.txt. I'll check it for personal data before
+  committing it. Your earlier IDE notices contain home-directory paths, which
+  I'll replace with ~. I'll also check that all of #27–#42 are in it, and log
+  the prompt that asks for the commit.

@@ -313,3 +313,15 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** committed the DD-19 docs changes and the AI-usage record, tagged `m3`, and pushed `main` and the tag.
 **Outcome:** accepted.
+
+### #43 — 2026-12-13 — Transcript exported; starter prompt for M4
+> exported into ai-usage/transcripts/session-03.txt. give me the prompt for M4.
+
+**AI response:** checked `session-03.txt`. It had no emails, account ids or names. It had four home-directory paths from IDE notices, all replaced with `~`. Prompts #27–#42 are all present (some wrapped across lines). This prompt came after the export, so only this log records it. Gave a starter prompt for M4 (session 4). Asked whether to commit and push the transcript with this entry.
+**Outcome:** accepted.
+
+### #44 — 2026-12-13 — Commit the session-3 transcript and push
+> yes commit the transcript and push
+
+**AI response:** committed `ai-usage/transcripts/session-03.txt` (home paths replaced with `~`) together with prompt-log entries #43 and #44, and pushed `main`. This exchange came after the export, so only this log records it.
+**Outcome:** accepted. This is the last prompt of session 3.
