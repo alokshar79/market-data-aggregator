@@ -221,3 +221,89 @@ A second test path was also needed.
 - **Cost:** the project no longer builds with a standard library that lacks floating-point `from_chars`, such as libc++ older than 20. `cmake/ToolchainChecks.cmake` turns that into a clear configure-time error with the minimum versions. The target toolchains (GCC 15 with libstdc++, Clang 21 using libstdc++) are unaffected.
 
 **Reflected in:** `src/core/parser.cpp` (`parse_whole<T>`), `include/mda/core/parser.hpp`, `cmake/ToolchainChecks.cmake`, `src/CMakeLists.txt`, the roadmap's M2 row, and the learnings for M1 and M2.
+
+---
+
+## DD-15: Timestamps in BestQuoteUpdate (prompts #27, #29–#31)
+
+**Context:** one `Quote` carries both sides from one source, so `QuoteBook::apply()` emits at most one `BestQuoteUpdate` per quote, even when both best sides change. The requirements put `ts_ns` and `recv_ns` in the update (§6) but do not define them. The AI raised this as open question 1 of the M3 plan, and I asked for more explanation (#29) and for where `recv_ns` comes from (#30).
+**Options offered:**
+- *Option A (AI recommendation):* both fields come from the triggering quote.
+- *Option B:* `ts_ns` is the later timestamp of the best bid's quote and the best offer's quote. `recv_ns` has no natural value.
+- *Option C:* separate `bid_ts_ns` and `offer_ts_ns` fields. This changes the struct, the §5.2 wire format and the requirements.
+
+**AI's reasoning:**
+- **Option B can go backwards in time.** When the triggering source leaves the best on both sides, the best falls back to older quotes, so B reports an older time than the previous update (case 3 in #29).
+- **Option B compares different sources' clocks.**
+- **`recv_ns` is already fixed.** §8 has the feed handler stamp it, and §11 carries it end to end for a latency histogram, so it must be the trigger's value. Under A, both fields then describe the same event.
+- **Option C is not needed now.** It is useful only for stale-quote expiry, and can be added then.
+
+**My question (#30):** how can `recv_ns` come from the source? Answer: it doesn't. Only `ts_ns` comes from the source. The feed handler stamps `recv_ns` into the `Quote`, and the aggregator copies it from the triggering quote.
+**My decision:** "Agree with Option A."
+**Consequences:**
+- A conflated update carries the timestamps of the latest trigger.
+- `ts_ns` is not guaranteed to increase within an instrument's stream, because sources have different clocks. `seq` is the ordering key.
+
+**Reflected in:** the doc comment on `BestQuoteUpdate` in `include/mda/core/quote.hpp`, `QuoteBook::apply` in `src/core/quote_book.cpp`, and the `UpdateCarriesTriggeringTimestamps` test row.
+
+---
+
+## DD-16: Tie-break for the best bid/offer (prompts #27, #31–#35)
+
+**Context:** FR-6 said "ties go to the earliest timestamp, then to the smaller source id". In the M3 plan the AI raised how to read this as open question 2.
+**Options offered by the AI:**
+- *A (first recommendation):* literal time priority on the stored quote's `ts_ns`.
+- *B:* sticky incumbent. The source holding the best keeps it on a tie.
+- *C:* arrival priority on `recv_ns`.
+- *D (revised recommendation, #32):* per-side time at price. Each side keeps the `ts_ns` at which its price was first shown. Under A, a source loses priority on its bid when only its offer changes. The AI admitted that its earlier analogy for A (an exchange amend loses queue priority) was wrong: only a price change loses priority.
+
+**My decision (#33/#34):** "For aggregator, what does matter is offering the best price. No complexity need to be added for case of tie. in case of tie choose the first source. Thats it. If any issues with this approach, highlight them." This overrode the AI's recommendation (D).
+**Issues the AI highlighted:**
+- **"First source" has two readings.**
+  - (a) The holder keeps the best until a strictly better price arrives (AI recommendation).
+  - (b) The first source in scan order. Under (b), a source joining the price takes the best and causes an update with no price change.
+- **Sources can differ between runs.** The named source on a tie depends on arrival order across threads. Prices never differ.
+- **The M8 end-to-end test** must therefore check prices, not sources, where ties are possible.
+- **FR-6 must be amended.**
+
+**My decision (#35):** "Yes lets go with option A. That is if new price is not better, stick to old source in case of tie." That is reading (a). When the holder moves away and several sources tie, the first source seen for the instrument wins (scan order).
+**Consequences:**
+- No `ts_ns` comparison across sources, so no clock-skew issue.
+- No extra state beyond the current best source per side.
+- `ts_ns` is still used for V-7 and in the update (DD-15).
+
+**Reflected in:** FR-6, §12 and §14 in `docs/requirements.md`; `QuoteBook` best recomputation in `src/core/quote_book.cpp`; the test rows `NewcomerAtSamePriceDoesNotTakeBest`, `StrictImprovementTakesBest` and `HolderLeavesTieGoesToFirstSeen`.
+
+---
+
+## DD-17: Instrument map in core, first seq is 1 (prompts #27, #35–#36)
+
+**Context:** open questions 3 and 4 of the M3 plan.
+**Question 3: where does the FR-8 instrument map live?**
+- *3a (AI recommendation):* a thin `QuoteBooks` class in `core` (`unordered_map<string, QuoteBook>`, `apply()` creates the book on the first quote). FR-8 is unit-tested in M3, the M5 aggregator stays wiring only, and only the aggregator thread touches it, because the publisher keeps its own cache (§4).
+- *3b:* a map inside `Aggregator` in M5. One class fewer, but FR-8 stays untested until M5.
+
+**Question 4: what is the first `seq`?**
+- *4a (AI recommendation):* 1. `seq=0` never appears on the wire, so 0 can mean "never published".
+- *4b:* 0. A default-constructed `BestQuoteUpdate` then looks like a real first update.
+
+**My decision:** "agree with QuoteBooks in core and first seq as 1".
+**Consequences:** `seq` increases only when an update is emitted (never on a V-7 drop or an unchanged best). A conflated update keeps the `seq` it was given, so subscribers see a gap.
+**Reflected in:** `include/mda/core/quote_book.hpp` (`QuoteBooks`, `QuoteBook::seq()`), and the test rows `FirstQuoteCreatesBest` and `SeqIncrementsOnlyOnEmit`, plus the `QuoteBooks` tests.
+
+---
+
+## DD-18: An update is emitted when the best source changes, not only the price (prompts #38–#39)
+
+**Context:** while reviewing `QuoteBook::apply`, I proposed removing the source comparison from the change condition: `changed = first_quote || bid.bid != old_bid_price || offer.offer != old_offer_price`, because "if price changed, best quote is changed".
+**AI's analysis:**
+- **Evidence.** The AI ran the proposed condition as a temporary change. One row failed: `HolderLeavesSamePriceGoesToOtherSource`.
+- **The missed case.** Under DD-16, when the holder leaves a price that another source already shows, the best source changes but the price does not.
+- **The consequence.** No update would be sent, so subscribers would keep seeing a `bid_src`/`offer_src` that no longer quotes that price, which breaks FR-7 ("price or source").
+- **Options offered:**
+  - *Keep the source check (AI recommendation).* It costs two integer comparisons.
+  - *Price only.* This requires amending FR-7 and documenting that the published source may be out of date.
+
+**My decision:** "I see our bestQuoteUpdate have bid_src and ask_src. Then keeping them up to date is mandatory. Lets keep it as your original condition. I think in real word these sources might not be requried in BestQuoteUpdate. But for this assignment lets carry on with as it is now."
+**Follow-up:** `docs/design.md` (M9) should note that a production feed might not publish sources. Without them, an update could be emitted on price changes only.
+**Reflected in:** `src/core/quote_book.cpp` (unchanged condition), the test row `HolderLeavesSamePriceGoesToOtherSource`.

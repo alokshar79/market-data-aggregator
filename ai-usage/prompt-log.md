@@ -190,3 +190,114 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 - **Commit, tag, push.** Committed the transcript with this entry, tagged `m2`, and pushed `main` and the tag to GitHub.
 
 **Outcome:** accepted. This is the last prompt of session 2.
+
+### #26 — 2026-12-13 — Starter prompt for M3
+> okay give me the prompt for M3.
+
+**AI response:** gave a starter prompt for a new session (session 3). It asks the session to:
+- read the project docs and confirm tags `m0`–`m2`;
+- log its first prompt as #27;
+- commit this #26 entry with the M3 records;
+- plan M3 (QuoteBook, V-7, per-instrument `seq`, PendingPublishQueue) and wait for approval before writing code.
+
+**Outcome:** accepted. This exchange came after the session-2 export and push, so only this log records it. The entry is committed in session 3.
+
+### #27 — 2026-12-13 — Start session 3 and plan M3
+> We're starting session 3 of this assignment. Read CLAUDE.md (and docs/learnings.md, which it imports), then docs/roadmap.md and docs/requirements.md. Check `git log --oneline` and `git tag` to confirm M0–M2 are done. The last prompt-log entry is #26 (it is uncommitted; include it in the M3 docs(ai-usage) commit), so log this prompt as #27 and continue from there.
+>
+> Then start M3 (QuoteBook and PendingPublishQueue, single-threaded) as described in roadmap §3. It covers FR-5 to FR-8, V-7, the crossed flag, the per-instrument seq (§5.2) and the ordered conflation rules in requirements §6.1. Build on the M2 types in include/mda/core/quote.hpp. Keep everything in `core`: no threads, no I/O, and no dependency on the SPSC ring, which arrives in M4.
+>
+> Before writing code, give me a short plan for M3: files, public interfaces, and the test cases you intend to write (table-driven where it fits, with named rows as in M2). Raise any behaviour that the requirements leave open as a question with your recommendation. Wait for my approval.
+
+**AI response:** read the project docs and confirmed tags `m0`–`m2` (only #26 uncommitted). Proposed an M3 plan: `QuoteBook` (one instrument) and `QuoteBooks` (instrument map, FR-8) in `quote_book.hpp`, and `PendingPublishQueue` with a callable-based `flush`, so it does not depend on the M4 ring. Listed table-driven QuoteBook scenarios and PendingPublishQueue tests, and raised four open questions with recommendations (update timestamps, tie-break reading, where the instrument map lives, first `seq`). No code written.
+**Outcome:** modified: open questions discussed one by one (#29–#36), plan approved in #37.
+
+### #28 — 2026-12-13 — Voice input for prompts
+> Any way I can speak rather than typing the prompt?
+
+**AI response:** suggested Windows voice typing (Win+H), which types into any focused text box, including the Claude Code input in VS Code. Noted that dictated prompts are logged as transcribed, so the user should check the text before sending. The M3 plan (#27) is still waiting for approval. No repository change.
+**Outcome:** accepted (answer only).
+
+### #29 — 2026-12-13 — Open question 1: timestamps in BestQuoteUpdate
+> Lets discuss open questions one by one. 
+>
+> 1. What ts_ns and recv_ns go into a BestQuoteUpdate?
+> what if both bid and ask change in one update. May be explain it bit more to eliminate any ambiguity.
+
+**AI response:** explained that one `Quote` carries both sides from one source, so one `apply()` emits at most one `BestQuoteUpdate`, even when both best sides change. Under the recommended option that update has one trigger, so its timestamps are never ambiguous. Walked through four cases with numbers and compared three options: (A) the triggering quote's timestamps, (B) the later timestamp of the best bid's quote and the best offer's quote, (C) separate bid and offer timestamps (this changes the struct and the §5.2 wire format). Recommended A.
+**Outcome:** accepted (decided in #31).
+
+### #30 — 2026-12-13 — Open question 1: where recv_ns comes from
+> What approach was planned? Option A, how recv_ns can come from source? This is at feedhandler side.
+
+**AI response:** clarified that under option A nothing comes from the source except `ts_ns`. `recv_ns` is stamped by the feed handler on receipt (§8 step 2) and travels inside the `Quote` through the ingest queue. The aggregator copies it from the triggering quote into the `BestQuoteUpdate`. Explained what the requirements already plan: §6 puts both fields in `BestQuoteUpdate`, §8 has the feed handler stamp `recv_ns`, and §11 says `recv_ns` is carried end to end for a latency histogram. That fixes `recv_ns` as the trigger's value. Only the meaning of `ts_ns` is left open. Admitted that the case table's "recv 105" labels could read as if the source sent them.
+**Outcome:** accepted (decided in #31).
+
+### #31 — 2026-12-13 — Decide open question 1
+> Agree with Option A.
+
+**AI response:** recorded DD-15: `BestQuoteUpdate` takes `ts_ns` and `recv_ns` from the triggering quote. Moved on to open question 2 (how to read the FR-6 tie-break).
+**Outcome:** accepted.
+
+### #32 — 2026-12-13 — Discuss open question 2: reading the FR-6 tie-break
+> lets discuss - How do we read "ties go to the earliest timestamp" (FR-6)?
+
+**AI response:** split the phrase into three ambiguities: which clock (`ts_ns` or `recv_ns`), the timestamp of what (the last quote, or when the source started showing this price), and per quote or per side. Added a fourth option, D: per-side time at price. Each side of a stored quote keeps the time its price was first shown, and a re-quote at the same price keeps it. The AI changed its recommendation from A to D. It admitted that its exchange analogy in the previous answer was wrong: under A, a source loses priority on its bid when only its offer changes, but at an exchange only a price change (or a size increase) loses queue priority.
+**Outcome:** modified: the user chose a simpler rule (#34, #35).
+
+### #33 — 2026-12-13 — Decide open question 2 (interrupted)
+> For aggregator, what does matter is offering the best price. No complexity need to be added for case of tie. in case of tie choose the first source. Thats it.
+
+**AI response:** none. The user interrupted the request and re-sent it with one more sentence (#34).
+**Outcome:** abandoned (superseded by #34).
+
+### #34 — 2026-12-13 — Decide open question 2: tie goes to the first source
+> For aggregator, what does matter is offering the best price. No complexity need to be added for case of tie. in case of tie choose the first source. Thats it. If any issues with this approach, highlight them.
+
+**AI response:** accepted the direction (no timestamp-based tie-break) and listed the issues. "First source" has two readings: (a) the source that reached the price first keeps it (sticky), or (b) the first source in a fixed scan order. Under (b), a source that joins the price can take the best from the source already holding it, which emits an update with no price change. Under both readings the named source depends on arrival order across feed-handler threads, so it can differ between runs while the prices never do. This affects the M8 end-to-end checks. FR-6 must be amended ("changed in review"), which also removes the clock-skew concern. Recommended (a), with scan order as the fallback when the holder leaves and several sources tie.
+**Outcome:** accepted (reading chosen in #35).
+
+### #35 — 2026-12-13 — Choose reading (a) for ties
+> Yes lets go with option A. That is if new price is not better, stick to old source in case of tie.
+
+**AI response:** recorded DD-16. Amended FR-6 in `docs/requirements.md` (marked "changed in review", ID unchanged, old text struck through), added row 4 to §14, and added the tie limitation to §12. Moved on to open questions 3 and 4.
+**Outcome:** accepted.
+
+### #36 — 2026-12-13 — Decide open questions 3 and 4
+> agree with QuoteBooks in core and first seq as 1
+
+**AI response:** recorded DD-17: `QuoteBooks` lives in `core`, and the first `seq` is 1. Summarised the revised M3 plan, with the decisions from DD-15 to DD-17 applied, and asked for final approval before writing code.
+**Outcome:** accepted.
+
+### #37 — 2026-12-13 — Approve the M3 plan
+> yes, go ahead and implement M3
+
+**AI response:** implemented M3 (see the review log, M3 section).
+**Outcome:** accepted.
+
+### #38 — 2026-12-13 — Review: simplify the change condition in QuoteBook::apply
+> Reviewing fuction  - quote_book.cpp:: ApplyResult QuoteBook::apply(Quote quote) {
+>
+> Want to simplify this condition - 
+>
+>  const bool changed = first_quote || best_bid_ != old_bid || best_offer_ != old_offer ||
+>                        bid.bid != old_bid_price || offer.offer != old_offer_price;
+>
+> I think it should be enough. Do you see any issues with it? Why to check change in source. bottom line is if price changed , best quote is changed!
+>
+>  const bool changed = first_quote || bid.bid != old_bid_price || offer.offer != old_offer_price;
+
+**AI response:** ran the proposed condition as a temporary change. One row failed, `HolderLeavesSamePriceGoesToOtherSource`. Explained the issue: under DD-16, the best source can change while the price stays the same, when the holder leaves and another source is already at that price. Without the source check no update is sent, so subscribers keep seeing a `bid_src`/`offer_src` that no longer quotes that price, and FR-7 ("price or source") is broken. Recommended keeping the source check. If only price matters, the alternative is to amend FR-7 and document that the published source may be stale. Code unchanged, pending the user's decision.
+**Outcome:** rejected after discussion: the condition stays (see #39).
+
+### #39 — 2026-12-13 — Keep the source check in the change condition
+> I see our bestQuoteUpdate have bid_src and ask_src. Then keeping them up to date is mandatory. Lets keep it as your original condition. I think in real word these sources might not be requried in BestQuoteUpdate. But for this assignment lets carry on with as it is now.
+
+**AI response:** kept the condition unchanged. Recorded DD-18, with the user's note that a production feed might not publish sources, to raise in `design.md` (M9). Updated the review log and asked again for approval to commit M3.
+**Outcome:** accepted (no code change).
+
+### #40 — 2026-12-13 — Approve and commit M3
+> yes, commit M3, time estimate is like 2 hrs
+
+**AI response:** set M3 to ~2.0 h in the time log (total ~4.75 h). Completed "My review" in the review log. Committed M3 as six commits: FR-6 amendment, QuoteBook/QuoteBooks, PendingPublishQueue, tests, docs, and this AI-usage record. Checked that each code commit builds on its own. No tag and no push.
+**Outcome:** accepted.

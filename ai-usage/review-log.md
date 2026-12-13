@@ -99,3 +99,44 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 - Use only the `std::from_chars` API (prompt #21). The `strtod` fallback, its tests and the `MDA_HAVE_FLOAT_FROM_CHARS` compile definition were removed. `cmake/ToolchainChecks.cmake` now stops configuration with a clear message when floating-point `from_chars` is missing (DD-14).
 
 **My review:** I reviewed the full diff side by side in VS Code (prompts #22–#23) and approved the commit (prompt #24). My only change was the `from_chars`-only decision above.
+
+## M3: QuoteBook and PendingPublishQueue
+
+**What the AI produced:**
+- `include/mda/core/quote_book.hpp` and `src/core/quote_book.cpp`:
+  - `ApplyStatus` and `ApplyResult`;
+  - `QuoteBook` (one instrument): latest quote per source, best bid/offer, crossed flag, V-7, `seq`;
+  - `QuoteBooks` (the instrument map, FR-8).
+- `include/mda/core/pending_publish_queue.hpp` and `src/core/pending_publish_queue.cpp`: `push`, `flush(try_push)`, `publish(update, try_push)`. These cover requirements §6.1 rules 1–4. Rule 5 (the counter) is left to the caller.
+- Doc comments in `quote.hpp` defining `BestQuoteUpdate::ts_ns` and `recv_ns` (DD-15).
+- `docs/requirements.md`: FR-6 amended ("changed in review"), plus new entries in §12 and §14 (DD-16).
+- Tests:
+  - `tests/unit/core/quote_book_test.cpp`: 26 named scenario rows, plus 5 tests for `QuoteBooks` and `QuoteBook`.
+  - `tests/unit/core/pending_publish_queue_test.cpp`: 14 tests with a fake ring.
+
+**How it was checked:**
+- **Plan approved first.** The AI wrote no code until I approved the plan (#27–#37). I took the four open questions one at a time, which led to DD-15, DD-16 and DD-17.
+- **Builds and tests.** The debug, asan and tsan presets and a Clang build: 158 tests pass, with no warnings.
+- **Mutation check.** The AI temporarily broke the code twice and restored it after each run.
+  - With non-sticky ties (`>=`), 7 tie rows failed.
+  - With old prices read after storing, 4 rows failed.
+- **Static checks.** clang-format and clang-tidy are clean on the new files.
+
+**Changes during the milestone (made by the AI itself):**
+- **Bug fix in the first draft.** `QuoteBook::apply` read the old best prices after storing the new quote, so a price change by the current holder would have been missed. The AI found it while writing the code, before any test ran, and fixed it. A learning is recorded.
+- **Build fix.** GCC's `-Wmissing-field-initializers` failed the first test build. The fix was a helper (`status_only`) and a `FakeRing` constructor.
+- **Formatting.** clang-format reflowed the template declarations and a few test lines.
+
+**Changes I required:**
+- **FR-6 tie-break (#34, #35).** I overrode the AI's recommendation (per-side time at price, option D). Ties go to the source that already holds the best, and only a strictly better price takes it (DD-16).
+- **Timestamps (#29, #30).** I asked for more explanation of option A and where `recv_ns` comes from, then chose A (DD-15).
+
+**Changes I proposed and dropped:**
+- **Simpler change condition (#38).** I proposed comparing only prices in `QuoteBook::apply`. The AI ran it as a temporary change and showed that one row fails: the best source changes at an unchanged price after the holder leaves, so the published source would be wrong. I kept the original condition, because `BestQuoteUpdate` publishes the sources (#39, DD-18).
+
+**Open concerns:**
+- **Sources on ties.** On a tie, the source named can differ between runs. The M8 end-to-end test must compare prices, not sources (requirements §12).
+- **Contract checked only by tests.** The `try_push` contract (move only on success) is documented and tested with the fake ring. The M4 `SpscRing::try_push` must honour it.
+- **Mismatched instrument.** `QuoteBook::apply` only `assert`s that the quote's instrument matches the book. `QuoteBooks` always routes correctly.
+
+**My review:** I discussed each open question before approving the plan (#29–#36). I reviewed `QuoteBook::apply` and proposed simplifying its change condition (#38), then kept it after the AI showed the failing case (#39, DD-18). I approved the commit (#40).
