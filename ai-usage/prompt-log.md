@@ -93,3 +93,9 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** started M1 while waiting for the export. When the export file appeared, it checked the file: no emails, home paths or account ids, and my name only in the repository URL. It confirmed that prompts #1–#11 are all in the transcript, moved it to `ai-usage/transcripts/session-01.txt`, recorded the `/export` limitations in the README, committed, and tagged `m0`.
 **Outcome:** accepted.
+
+### #13 — 2026-12-13 — Approve and commit M1
+> okay lets commit
+
+**AI response:** confirmed that nothing in `ai-usage/` was left uncommitted. Committed M1 as four commits (build, test, tooling config, README and time log) plus this record, and tagged `m1`.
+**Outcome:** accepted. The ~1.5 h estimate for M0 in the time log was left unchanged.

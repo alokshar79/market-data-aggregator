@@ -46,3 +46,18 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 **Accepted as proposed:** the crossed-book flag; last value wins on equal timestamps; conflation rather than per-client queues.
 
 **AI refinements I accepted while it applied my comments:** per-instrument `seq`; conflation replaces the value in place and keeps its FIFO slot (to avoid starvation); FR-13 counters moved to shutdown output.
+
+---
+
+## M1: Build skeleton
+
+**What the AI produced:** CMake project (`mda_core`, two placeholder apps, `mda_tests`), presets (debug, release, asan, tsan), warnings-as-errors through an interface target, a sanitizer option, a toolchain probe for `std::from_chars` with doubles, GoogleTest 1.15.2 pinned by SHA-256, `.clang-format`/`.clang-tidy`, the README and the time log.
+
+**How I checked it:** the AI built and ran the tests with all four presets and with Clang, ran clang-format and clang-tidy, and ran both placeholder apps. I reviewed the summary and the files before approving the commit.
+
+**Changes during the milestone (made by the AI itself):**
+- The version string was hard-coded in the code as well as in CMake. Changed it to come from `PROJECT_VERSION`.
+- The `tsan` preset was labelled "Debug" but builds with optimisation (RelWithDebInfo). Fixed the label.
+- clang-format reflowed two one-line function bodies.
+
+**Open concerns:** the smoke test compares against the literal "0.1.0", so it will need updating whenever the version changes. That is acceptable for a placeholder test.
