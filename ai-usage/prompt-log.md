@@ -99,3 +99,21 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** confirmed that nothing in `ai-usage/` was left uncommitted. Committed M1 as four commits (build, test, tooling config, README and time log) plus this record, and tagged `m1`.
 **Outcome:** accepted. The ~1.5 h estimate for M0 in the time log was left unchanged.
+
+### #14 — 2026-12-13 — Transcript export per milestone (question)
+> Not yet. Do I need a seperate Cluade session for each milestone to export transcript for a milestone? If now I runs export command, would it pull from begining again?
+
+**AI response:** a separate session is not required. `/export` always writes the whole session from the beginning, so a new export can replace `session-01.txt`, and git keeps the earlier snapshot. It recommended a new session per milestone (or pair of milestones) from M2 on. Reasons: long sessions get summarised to make room, and it is uncertain whether `/export` keeps the original text of summarised parts; per-session files are also easier to match to commits. It offered to write a `CLAUDE.md` so new sessions follow the same process.
+**Outcome:** accepted (see [DD-11](design-decisions.md#dd-11-transcript-per-session-and-claudemd-prompt-14--15)).
+
+### #15 — 2026-12-13 — Write CLAUDE.md
+> yes write the CLAUDE.md. after that I would run export.
+
+**AI response:** wrote `CLAUDE.md`. It covers where things are, the working rules (one milestone at a time, commit only after approval, never push or tag without approval), how to update the AI-usage records, commit conventions, build and verification commands, and code conventions. It will be committed together with the complete session-1 transcript.
+**Outcome:** accepted.
+
+### #16 — 2026-12-13 — Commit the full session-1 transcript
+> exported to session-01.txt, check and commit it
+
+**AI response:** found the export in the repo root under its default name (`2026-12-13-130744-….txt`); `session-01.txt` had not been replaced. Checked it: no emails or account ids. One local home-directory path, in an IDE "opened file" notice, was replaced with `~`. The first 80 KB match the earlier snapshot, and prompts #1–#15 are all present. Moved it over `ai-usage/transcripts/session-01.txt` (it now covers M0–M1 and the CLAUDE.md discussion) and committed it together with `CLAUDE.md`.
+**Outcome:** accepted. This is the last prompt of session 1. M2 starts in a new session.

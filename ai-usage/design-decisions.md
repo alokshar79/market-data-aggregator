@@ -159,3 +159,19 @@ The AI proposed these; I accepted them, subject to my review comments on require
 - **When it flushes:** before and after each ingest batch, and on a 1 ms timer while ingest is idle. Flushing stops at the first failed `try_push`, which preserves order.
 - **Bounded:** at most one entry per instrument.
 - **AI-initiated change:** `seq` became **per-instrument** instead of global. With per-instrument subscriptions a global sequence would show gaps for every other instrument's updates, so a subscriber could not tell when its own instrument had been conflated.
+
+---
+
+## DD-11: Transcript per session, and CLAUDE.md (prompts #14–#15)
+
+**Context:** I asked whether each milestone needs its own Claude session in order to export its transcript.
+**AI's explanation:**
+- `/export` always writes the whole session from the start.
+- A single session is possible, but long sessions are summarised to make room, and it is not certain the export keeps the original text of summarised parts. A gap would leave the prompt record incomplete.
+
+**AI recommendation (accepted):**
+1. Replace `session-01.txt` with a full export covering M0–M1.
+2. Start a new session for M2 and later milestones, and export each one as `session-NN.txt` before ending it.
+3. Add a `CLAUDE.md`, which every new session loads automatically, restating the process rules (review before commit, word-for-word prompt log, decision records, commit style, verification), so they don't depend on the previous conversation.
+
+**Trade-off:** a new session doesn't remember earlier conversations. This is reduced by keeping all context in the repo (requirements, roadmap, logs, CLAUDE.md).

@@ -1466,4 +1466,209 @@
   the from_chars probe passed on GCC. Next I'll build and test all four
   configurations, plus Clang.
 
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Clang-tidy finds nothing in our own code. The two clang-format findings are
+  just one-line function bodies, so I'll apply the formatter.
+
   Ran 1 shell command (ctrl+o to expand)
+
+● Your /export output has appeared in the repo root (2026-12-12-220736-…txt).
+  I'll pause M1 to close M0: check the file for personal data and confirm every
+  prompt is in the log.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The automatic checks found no email addresses, home paths or account IDs. Next
+  I'll check for your name and compare the prompts (❯ lines) with the prompt
+  log.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Your name only appears in the GitHub repo URL, which you're submitting anyway,
+  so it stays. Six prompts show as ❯ lines, and I'm checking that the answers
+  and rejection comments are also in the file. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● All prompts are in the transcript, including two wrapped across lines (186 and
+  213), and it's clean. The export collapses tool calls, so their commands and
+  output aren't included; I'm committing it, noting that limitation, and tagging
+  m0. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The only match was the literal text "/home/..." inside the plan, not a real
+  path. M0 is closed and tagged m0. Back to M1: README and time log.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● M0 is closed and tagged m0, and M1 (the build skeleton) is ready for your
+  review. Nothing in M1 is committed yet.
+
+  M0 close-out
+  - I moved your export to ai-usage/transcripts/session-01.txt and checked it.
+    It contains no email, home paths or account IDs; your name appears only in
+    the GitHub repo URL. All prompts #1–#11 are in it.
+  - /export collapses each tool call to one line ("Ran 1 shell command…"), so
+    the exact commands and outputs aren't in the transcript. I've noted this in
+    ai-usage/README.md.
+
+  M1 for review
+  - CMakeLists.txt:
+    - C++17 with compiler extensions off.
+    - Warnings are errors for our code only (-Wall -Wextra -Wpedantic -Werror),
+      not for GoogleTest.
+    - A MDA_SANITIZER option selects the sanitizer build.
+    - A check that the standard library can parse doubles with std::from_chars,
+      which the M2 parser needs. It passes on both GCC and Clang here.
+  - CMakePresets.json: debug, release, asan (address + undefined-behaviour
+    checks), and tsan (thread checks, built with optimisation). Each preset has
+    matching build and test presets.
+  - tests/CMakeLists.txt: GoogleTest 1.15.2 is downloaded at a pinned version
+    and its checksum is verified. One smoke test so far.
+  - .clang-format and .clang-tidy are added. Both pass on our code.
+  - README.md has prerequisites, build/test/preset commands and the repo layout.
+    docs/time-log.md is new.
+
+  Verified: debug, release, asan and tsan all build cleanly and pass, and so
+  does a Clang debug build. The two apps are placeholders that print their
+  version.
+
+  Please check: I estimated M0 at about 1.5 hours in the time log. Correct it if
+  your actual time was different, since you know that better than I do.
+
+  Once you've reviewed it, I'll commit M1 as four commits (build, test, tooling
+  config, README/time log) plus a separate AI-usage record commit, then tag m1.
+
+❯ okay lets commit
+  ⎿  1 skill available
+
+● Before committing I'll check what changed in the AI-usage files, since they
+  were modified on disk after my last commit.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● There are no uncommitted changes in ai-usage/; the notice was about my own
+  edits, which are already committed. Committing M1 now.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've committed M1 and tagged it m1. The working tree is clean.
+
+  745621c docs(ai-usage): record M1
+  5550835 docs: add build instructions to README and start time log
+  f363826 chore: add clang-format and clang-tidy configuration
+  b96d899 test: add GoogleTest via FetchContent and smoke test
+  f26da07 build: add CMake skeleton with presets, warnings and sanitizers
+
+  I logged your approval as prompt #13 and added an M1 section to the review
+  log.
+
+  Two things in the review log need your attention:
+  - It says you reviewed the files before approving. Change that if you only
+    read my summary.
+  - It flags one small issue: the smoke test checks for the literal version
+    "0.1.0", so it will need updating whenever the version changes. That's fine
+    for a placeholder test.
+
+  Nothing is pushed to GitHub yet; I'll push only when you ask.
+
+  Next is M2: the quote types, the feed-line parser, and the stateless
+  validation rules V-1 to V-6, with table-driven tests for every rule and edge
+  case.
+
+  Shall I start M2?
+
+❯ <ide_opened_file>The user opened the file
+  ~/git/market-data-aggregator/CMakeLists.txt in the IDE. This may
+  or may not be related to the current task.</ide_opened_file>
+
+❯ Not yet. Do I need a seperate Cluade session for each milestone to export
+  transcript for a milestone? If now I runs export command, would it pull from
+  begining again?
+
+● No, you don't need a separate session per milestone, but it's the cleaner
+  option from here on.
+
+  If you run /export now, yes, it starts from the beginning again. It always
+  writes the whole conversation so far, not just what's new since the last
+  export. In practice:
+  - An export now would contain everything in session-01.txt plus the rest of M1
+    and this question.
+  - The simplest approach is to overwrite session-01.txt with the new export.
+    Git keeps the earlier snapshot in history, so nothing is lost.
+
+  Why separate sessions are still better for the remaining milestones:
+  - Long sessions get summarised. When a conversation gets long, Claude Code
+    compresses older parts to make room. I'm not sure whether /export still
+    includes the original text of compressed parts or only the summary, and
+    losing that would leave gaps in the record the brief requires. Exporting
+    before each session ends avoids the risk.
+  - Clearer records. One file per session (or pair of milestones) is easier for
+    interviewers to match to commits and tags.
+  - Cost of a new session. It doesn't remember this one, but most of the context
+    is already in the repo: the roadmap, the requirements, the logs and the
+    decision records.
+
+  My recommendation:
+  1. Run /export now and save it over ai-usage/transcripts/session-01.txt. That
+     makes session 1 complete for M0–M1.
+  2. I'll check it for personal data and commit it.
+  3. Start a new Claude Code session for M2 and export it as session-02.txt when
+     it ends.
+  4. Before you switch, I could add a short CLAUDE.md to the repo that new
+     sessions load automatically. It would restate the working rules:
+     milestone-by-milestone review, logging every prompt word for word,
+     recording AI suggestions in design-decisions.md, commit style, and tags.
+     That way the next session follows the same process without you
+     re-explaining it.
+
+  Want me to write the CLAUDE.md file for new sessions?
+
+❯ yes write the CLAUDE.md. after that I would run export.
+
+● Write(CLAUDE.md)
+  ⎿  Wrote 44 lines to CLAUDE.md
+      1 # CLAUDE.md
+      2
+      3 Take-home assignment: a C++17 market data aggregator. The intervi
+        ew will examine the commit history and the AI-usage records as cl
+        osely as the code, so the **process rules below are as important
+        as the code**.
+      4
+      5 ## Where things are
+      6 - `docs/requirements.md`: **the specification**. Requirement IDs
+        (FR-n, NFR-n, V-n) are stable: never renumber them. A removed req
+     … +39 lines (~4 KB) (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've written CLAUDE.md. Claude Code loads it automatically at the start of
+  every session in this repo, so a new session will follow the same process
+  without you re-explaining it. It covers:
+  - Where things are: the requirements doc is the specification, requirement IDs
+    are never renumbered, and the git tags show which milestones are finished.
+  - Working rules: one milestone at a time, commit only after your approval,
+    never push or tag without asking, and ask you about design decisions.
+  - AI-usage records: log every prompt word for word (including answers to
+    questions, comments given when rejecting an edit, and plan approvals), add a
+    DD entry for every suggestion, and keep the review log honest about what
+    you actually did. It also says how to check a transcript before committing
+    it.
+  - Commits and verification: commit message style, a separate AI-usage commit
+    per milestone, and the commands to run. A milestone counts as done only with
+    no warnings, all presets passing and clean formatting.
+  - Code conventions: source layout, which parts may do I/O or start threads,
+    RAII, test locations, and the Mermaid ; pitfall.
+
+  I've also logged your last two prompts as #14 and #15, and the decision to use
+  one session per milestone as DD-11. Nothing is committed yet. I'll commit
+  CLAUDE.md together with the full transcript so the transcript includes these
+  last steps.
+
+  Next step: run /export now. When it asks where to save, choose
+  ai-usage/transcripts/session-01.txt and replace the existing file. If you save
+  it under another name instead, tell me the filename. I'll then check the file
+  for personal data, confirm prompts #1–#15 are all in it, and commit
+  everything. After that you can start a new session for M2.
