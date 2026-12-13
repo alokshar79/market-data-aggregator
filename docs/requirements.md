@@ -84,7 +84,7 @@ Stateful rules, checked in the aggregator (they need the stored state):
 | ID | Requirement |
 |---|---|
 | FR-5 | Keep the **latest valid quote per (source, instrument)**. A new valid quote replaces the old one. |
-| FR-6 | **Best bid** = highest bid across sources for the instrument. **Best offer** = lowest offer. Each records which source it came from. Ties go to the earliest timestamp, then to the smaller source id (deterministic). |
+| FR-6 | **Best bid** = highest bid across sources for the instrument. **Best offer** = lowest offer. Each records which source it came from. **Ties (changed in review):** the source holding the best keeps it until another source strictly improves on the price or the holder moves away. If the holder moves away and several sources tie at the new best price, the first source seen for that instrument wins. ~~Ties go to the earliest timestamp, then to the smaller source id.~~ |
 | FR-7 | An aggregated update is emitted **only when** the best bid or offer (price or source) for an instrument changes. |
 | FR-8 | Instruments are created when their first valid update arrives. Nothing has to be configured in advance. |
 
@@ -317,6 +317,7 @@ mda_aggregator --source SRC_A=127.0.0.1:7001 --source SRC_B=127.0.0.1:7002 ...
 - Strings in queue elements allocate memory. Fixed-size ids are a later optimisation.
 - No `UNSUBSCRIBE`: a client stops a subscription by disconnecting.
 - Conflated subscribers miss intermediate values. They always get the latest one, and they can detect the gap through `seq`.
+- On a price tie, the source named as best depends on arrival order across feed-handler threads (FR-6), so `bid_src`/`offer_src` can differ between runs. The prices never do.
 
 ## 13. Effect on the time budget
 Real TCP transports in both directions add about 2–2.5 hours compared with the roadmap's in-process design. Removing FR-10 and FR-12 saves a little of that, so the total is about 10 hours. To stay near budget the core comes first (M2–M4 need no sockets), and the roadmap milestones are re-sequenced to match this document.
@@ -327,5 +328,6 @@ Real TCP transports in both directions add about 2–2.5 hours compared with the
 | 1 | Crossed book across sources: suppress, or publish and flag? | **Publish and flag** (`crossed=1`). |
 | 2 | Equal timestamps from the same source: last arrival wins, or reject? | **Keep the last value** (last arrival wins). |
 | 3 | Conflate for subscribers, or deliver every change? | **Conflate**, with **ordered publication once the ring has space** (§6.1). |
+| 4 | Price tie between sources (FR-6): timestamp-based priority, or keep the current source? | **Keep the current source** until another strictly improves the price. Only the best price matters, so no extra machinery for ties (DD-16). |
 | — | Client commands | Only `SNAPSHOT <instrument>` and `SUBSCRIBE <instrument>`. All-instrument `SNAPSHOT`, `GET`, `STATS` and the snapshot file are removed (FR-10, FR-12). |
 | — | MPSC tests | Must include **blocking when empty** (§9). |
