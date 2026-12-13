@@ -25,12 +25,20 @@ What we have learned while building this project, collected over the milestones 
 - [M0] **Real client protocols are per instrument.** "Snapshot everything" and file dumps are not realistic, so clients get only `SNAPSHOT <instr>` and `SUBSCRIBE <instr>` (DD-9).
 
 ## C++ and code
-- [M1] **Parsing doubles with `std::from_chars` depends on the standard library version** (libstdc++ ≥ 11, libc++ ≥ 20). `cmake/ToolchainChecks.cmake` checks for it and defines `MDA_HAVE_FLOAT_FROM_CHARS`. The parser must fall back to `strtod` when it is not defined.
+- [M1] **Parsing doubles with `std::from_chars` depends on the standard library version** (libstdc++ ≥ 11, libc++ ≥ 20). `cmake/ToolchainChecks.cmake` checks for it. Since M2 the parser uses only `from_chars`, and configuration fails with a clear message if it is missing (DD-14).
+- [M2] **`from_chars` alone gives the strict number grammar the feed needs, so there is no `strtod` fallback** (DD-14).
+  - It rejects leading whitespace, a `+` sign and hex floats.
+  - It reports overflow and underflow to zero as `result_out_of_range`, but accepts subnormal values.
+  - It is locale-independent.
+  - `strtod` differs on every one of these points, and a fallback would have needed extra code and a second test path to match.
+  - `nan`, `inf` and `infinity` still parse, so V-4 counts them, not V-1.
 - [M1] **Apply `-Werror` through the `mda_warnings` interface target, never globally.** A global flag would break third-party code such as GoogleTest.
 
 ## Unit tests
 - [M0] **Test blocking behaviour explicitly.** The MPSC queue needs tests that it blocks when empty (woken by a push or `close()`) and when full (woken by a pop or `close()`), not only push/pop tests (requirements §9).
 - [M0] **Force conflation with a tiny ring.** Give the aggregator core a ring of capacity 1–2 to drive conflation and check publish order deterministically, with no threads (requirements §9).
+- [M2] **Use named table rows.** Give each `TEST_P` case a `name` field and pass a name generator to `INSTANTIATE_TEST_SUITE_P`. Then ctest shows `Table/ValidateTest.ReportsFirstBrokenRule/NanBidWithHigherOffer` instead of `/37`, and a failing rule is obvious (`tests/unit/core/`).
+- [M2] **Test the order rules are checked in, not just each rule.** Rows that break two rules at once check which one is reported. NaN bid with a lower offer must report V-4, not pass V-5, because NaN comparisons are always false (`src/core/validation.cpp`).
 - [M1] **Concurrency tests must also pass under the `tsan` preset.** Passing under debug alone says little about races.
 
 ## Tooling and process
@@ -42,4 +50,7 @@ What we have learned while building this project, collected over the milestones 
   - The export can contain local paths from IDE notices. Check it before committing.
 - [M0] **Comments the user gives when rejecting an edit are prompts too.** Log them word for word. One-line summaries of AI suggestions were not enough; the options and reasoning go in `design-decisions.md` (DD-8, prompt #8).
 - [M0] **Commit the original design before changing it**, so the history shows what the AI proposed and what the user changed (DD-4 → DD-5).
+- [M2] **clang-tidy and GoogleTest assertions.**
+  - `bugprone-unchecked-optional-access` does not treat `ASSERT_TRUE(opt.has_value())` as a check, and it flags `.value()` too. In tests, copy the value out once with `value_or(...)` after the assert.
+  - Complex `TEST_P` bodies hit the cognitive-complexity limit because the macros expand. Move the comparison into a helper that returns `::testing::AssertionResult` (`tests/unit/core/parser_test.cpp`).
 - [M1] **Pin FetchContent dependencies by URL and SHA-256**, so every build gets exactly the same dependency.
