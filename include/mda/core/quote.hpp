@@ -25,7 +25,12 @@ struct BestQuoteUpdate {
   double offer = 0.0;
   std::string offer_src;
   bool crossed = false; ///< Best bid > best offer across sources (published and flagged).
+  /// Event time (source clock) of the quote whose arrival produced this best bid/offer (DD-15).
+  /// Not guaranteed to increase within an instrument's stream: sources have different clocks,
+  /// so `seq` is the ordering key.
   std::int64_t ts_ns = 0;
+  /// When the feed handler received that same triggering quote. Carried end to end so the
+  /// publisher can measure latency (§11).
   std::int64_t recv_ns = 0;
 };
 

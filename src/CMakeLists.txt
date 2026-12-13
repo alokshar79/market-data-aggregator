@@ -1,5 +1,6 @@
 add_library(mda_core STATIC
   core/parser.cpp
+  core/quote_book.cpp
   core/validation.cpp
   core/version.cpp
 )
