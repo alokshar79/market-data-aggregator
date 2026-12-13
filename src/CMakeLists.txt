@@ -1,4 +1,6 @@
 add_library(mda_core STATIC
+  core/parser.cpp
+  core/validation.cpp
   core/version.cpp
 )
 target_include_directories(mda_core PUBLIC ${PROJECT_SOURCE_DIR}/include)
