@@ -20,5 +20,7 @@ add_executable(mda_tests
   unit/queue/bounded_mpsc_queue_test.cpp
   unit/queue/spsc_ring_test.cpp
 )
+# Shared test helpers (thread_helpers.hpp) live in tests/unit.
+target_include_directories(mda_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unit)
 target_link_libraries(mda_tests PRIVATE mda_core mda_queue mda_warnings GTest::gtest_main)
 gtest_discover_tests(mda_tests DISCOVERY_MODE PRE_TEST)
