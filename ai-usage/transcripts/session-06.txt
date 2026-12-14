@@ -1,0 +1,1706 @@
+
+❯ We're starting session 6 of this assignment. Read CLAUDE.md (and
+  docs/learnings.md, which it imports), then docs/roadmap.md and
+  docs/requirements.md. Check git log --oneline and git tag to confirm M0–M5
+  are done. Check the last entry in ai-usage/prompt-log.md: log this prompt as
+  the next number and continue from there. If any prompt-log entries are
+  uncommitted, include them in the M6 docs(ai-usage) commit. Measure AI time
+  and total time for M6 as CLAUDE.md describes (DD-19).
+
+  Then start M6 (network layer, feed handler, simulator) as described in
+  roadmap §3 and requirements §2.1, §2.2, §4, §5.1 and §7. It connects the
+  sources to the M4 ingest queue (BoundedMpscQueue<Quote>) and fills the Stats
+  ingest counters from M5:
+  - net (no domain knowledge, no threads): an RAII Fd (move-only, closes once),
+  TCP helpers for loopback listen/accept/connect, and a LineFramer that
+  handles partial reads, several lines per read, and lines over 256 bytes
+  (discarded up to the next '\n' and counted as V-1, §5.1).
+  - engine: FeedHandler, one thread per source (FR-1). It connects, polls with
+  a 100 ms timeout so it sees the stop flag, frames and parses each line,
+  validates V-1 to V-6 including V-3 against its configured source id, stamps
+  recv_ns, and pushes to the ingest queue (blocking when full, so backpressure
+  reaches the TCP source). It counts accepted and rejected-per-rule in Stats.
+  On a failed or dropped connection it retries with bounded backoff until
+  stopped (FR-3), and the other sources keep running. stop() sets the flag and
+  joins; the thread is joined in stop() or in the destructor.
+  - sim: a FeedSimulator library (seeded random walk per instrument,
+  configurable rate, instruments and invalid-line ratio) that serves one source
+  per listening port, and the mda_feed_sim binary (§10 CLI). The end-to-end
+  test in M8 reuses the library.
+  - Keep the area rules: core and queue do no I/O and start no threads, net
+  knows nothing about quotes, and only engine combines threads, queues and the
+  network.
+
+  Tests (table-driven where it fits, named rows as in M2–M5):
+  - LineFramer with no sockets: split lines across reads, several lines in one
+  read, an empty line, a line of exactly 256 bytes and one over it (discarded,
+  counted, and the next line still framed), and data left without '\n' at
+  disconnect.
+  - Fd: closes on destruction and on move-assignment, and a moved-from Fd does
+  not close.
+  - FeedHandler integration tests over loopback against an in-test server:
+  valid lines reach the queue with recv_ns set; each invalid rule is counted
+  and dropped, including V-3 source spoofing; the handler reconnects after the
+  server drops the connection and keeps going; stop() returns promptly while
+  connected, while reconnecting and while blocked on a full ingest queue (say
+  how that case is unblocked under the §7 shutdown order); no leaked fds.
+  - FeedSimulator: the same seed gives the same lines, and the invalid ratio is
+  respected within a tolerance.
+    No sleeps for correctness. Every concurrency test must pass under the tsan
+  preset.
+
+  Before writing code, write the design into docs/requirements.md (as for M4 in
+  §6.2 and M5 in §6.3): the Fd, TCP helper, LineFramer, FeedHandler and
+  FeedSimulator interfaces; pseudocode for the feed-handler loop including
+  reconnect, backoff and shutdown; which area each class lives in; where the
+  integration tests live (tests/integration, a separate executable?); and the
+  test cases. Raise any behaviour that the requirements leave open as a
+  question with your recommendation (for example the backoff limits, how stop()
+  interrupts a blocking connect or a full-queue push, and whether a partial
+  line at disconnect is dropped or counted). Wait for my approval.
+
+● I'll start by reading the project docs and checking the history.
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● Now the existing code that M6 builds on, and the tail of the prompt log.
+
+  Read 1 file, listed 1 directory (ctrl+o to expand)
+
+● Let me find this session's file to record M6's start time.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● M0–M5 are tagged and the tree is clean; I'm logging this prompt as #57 and
+  checking a couple of implementation details before drafting the M6 design.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Logging the prompt as #57 before drafting.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the design itself, as a new §6.4 in the requirements, placed after the M5
+  design.
+
+● Update(docs/requirements.md)
+  ⎿  Added 393 lines
+      590 
+      591  All run under the `debug`, `asan` and `tsan` presets.
+      592 
+      593 +### 6.4 Network layer, feed handler and simulator design (M6, 
+          +draft for review)                                             
+      594 +                                                              
+      595 +M6 connects the sources to the ingest queue (`BoundedMpscQueue
+          +<Quote>`, M4) and fills `Stats::ingest` (M5). It follows the a
+          +rea rules (NFR-6, roadmap §2): `net` is plain sockets and byte
+          + framing with no domain types; `engine` is the only area that 
+          +combines threads, queues and the network; `sim` is the separat
+          +e simulator process's library. The open points are in §6.4.6. 
+      596 +                                                              
+      597 +| Class / functions | Area | Threads | Role |                 
+      598 +|---|---|---|---|                                             
+      599 +| `Fd` | `net` (`fd.hpp/.cpp`) | none | Owns one file descript
+          +or: move-only, closes exactly once |                          
+      600 +| TCP helpers | `net` (`tcp.hpp/.cpp`) | none | Listen on loop
+          +back, accept, non-blocking connect, wait for readiness, read, 
+          +send. All sockets are non-blocking and close-on-exec |        
+      601 +| `LineFramer` | `net` (`line_framer.hpp/.cpp`) | none, no I/O
+          + | Splits a byte stream into lines. The maximum length is a co
+          +nstructor argument, so `net` does not depend on `core` |      
+      602 +| `BoundedMpscQueue::push_for` | `queue` | none | **New:** a p
+          +ush that waits at most a timeout (Q1) |                       
+      603 +| `Backoff` | `engine` (`backoff.hpp`) | none | The retry dela
+          +ys: start, double, cap, reset (Q3) |                          
+      604 +| `FeedHandler` | `engine` (`feed_handler.hpp/.cpp`) | 1 per s
+          +ource | Connects, reads, frames, parses, validates, stamps `re
+          +cv_ns`, pushes; reconnects (FR-1 to FR-4) |                   
+      605 +| `LineGenerator` | `sim` (`line_generator.hpp/.cpp`) | none, 
+          +no I/O | Seeded lines for one source, each tagged with the rul
+          +e it breaks (Q11, Q12) |                                      
+      606 +| `FeedSimulator` | `sim` (`feed_simulator.hpp/.cpp`) | 1 per 
+          +source | Serves one source per listening port |               
+      607 +| `parse_feed_sim_args` | `sim` (`feed_sim_cli.hpp/.cpp`) | no
+          +ne | The §10 command line of `mda_feed_sim`, testable without 
+          +a process |                                                   
+      608 +                                                              
+      609 +**Dependencies:** `net` → nothing in `mda`. `sim` → `core` (th
+          +e line format, `RejectReason`) and `net`. `engine` → `core`, `
+          +queue`, `net`.                                                
+      610 +**CMake:** new static libraries `mda_net` (links only `mda_war
+          +nings`) and `mda_sim` (links `mda_core`, `mda_net`, `Threads::
+          +Threads`). `mda_engine` adds `feed_handler.cpp` and links `mda
+          +_net`. `mda_feed_sim` links `mda_sim`. Tests: see Q10 and §6.4
+          +.7.                                                           
+      611 +                                                              
+      612 +#### 6.4.1 `net`: `Fd`, TCP helpers                           
+      613 +                                                              
+      614 +```cpp                                                        
+      615 +class Fd {                                                    
+      616 +public:                                                       
+      617 +  Fd() noexcept = default;                  // holds nothing (
+          +-1)                                                           
+      618 +  explicit Fd(int fd) noexcept;             // takes ownership
+      619 +  ~Fd();                                    // close() if it h
+          +olds one                                                      
+      620 +  Fd(Fd&& other) noexcept;                  // other becomes e
+          +mpty                                                          
+      621 +  Fd& operator=(Fd&& other) noexcept;       // closes its own 
+          +fd first; self-move is a no-op                                
+      622 +  Fd(const Fd&) = delete;  Fd& operator=(const Fd&) = delete; 
+      623 +                                                              
+      624 +  int get() const noexcept;                                   
+      625 +  bool valid() const noexcept;              // get() >= 0     
+      626 +  int release() noexcept;                   // gives up owners
+          +hip without closing                                           
+      627 +  void reset(int fd = -1) noexcept;         // closes the curr
+          +ent fd, then holds fd                                         
+      628 +};                                                            
+      629 +```                                                           
+      630 +`close()` is called once and never retried: on Linux the descr
+          +iptor is freed even when `close` returns `EINTR`, so a retry c
+          +ould close a descriptor another thread has just opened.       
+      631 +                                                              
+      632 +```cpp                                                        
+      633 +struct Endpoint { std::string host; std::uint16_t port = 0; };
+          +   // host: numeric IPv4 (Q5)                                 
+      634 +bool is_ipv4_address(std::string_view host) noexcept;         
+      635 +                                                              
+      636 +Fd listen_tcp(std::uint16_t port, int backlog = 16);   // bind
+          +s 127.0.0.1; port 0 = any free port;                          
+      637 +                                                        // SO_
+          +REUSEADDR; throws std::system_error                           
+      638 +std::uint16_t local_port(const Fd& socket);             // the
+          + bound port (for port 0)                                      
+      639 +Fd accept_tcp(const Fd& listener);                      // emp
+          +ty Fd if nothing is pending                                   
+      640 +                                                              
+      641 +enum class ConnectStatus { kConnected, kInProgress, kFailed };
+      642 +struct ConnectAttempt { Fd fd; ConnectStatus status; };       
+      643 +ConnectAttempt start_connect(const Endpoint& to);       // non
+          +-blocking connect(); kFailed on any error                     
+      644 +ConnectStatus finish_connect(const Fd& fd, std::chrono::millis
+          +econds wait);   // poll POLLOUT, then SO_ERROR                
+      645 +                                                              
+      646 +enum class Readiness { kReady, kTimeout };                    
+      647 +Readiness wait_readable(const Fd& fd, std::chrono::millisecond
+          +s timeout);   // POLLIN; HUP/ERR count as ready               
+      648 +Readiness wait_writable(const Fd& fd, std::chrono::millisecond
+          +s timeout);                                                   
+      649 +                                                              
+      650 +enum class IoStatus { kOk, kWouldBlock, kClosed };      // kCl
+          +osed: EOF, reset, or any other error                          
+      651 +struct IoResult { IoStatus status; std::size_t bytes = 0; };  
+      652 +IoResult read_some(const Fd& fd, char* buf, std::size_t size);
+          +   // recv; EINTR retried                                     
+      653 +IoResult send_some(const Fd& fd, std::string_view data);      
+          +   // send with MSG_NOSIGNAL                                  
+      654 +```                                                           
+      655 +- **Non-blocking everywhere** (`SOCK_NONBLOCK | SOCK_CLOEXEC`)
+          +. Every wait is a `poll` with a timeout, so a thread always co
+          +mes back to check its stop flag. `CLOEXEC` keeps sockets out o
+          +f child processes (the M8 end-to-end test starts processes).  
+      656 +- **`MSG_NOSIGNAL`:** writing to a socket the peer has closed 
+          +would otherwise raise `SIGPIPE` and kill the process. With the
+          + flag, `send` returns `EPIPE`, reported as `kClosed`.         
+      657 +- **`TCP_NODELAY`** on connected and accepted sockets, for lat
+          +ency (NFR-5).                                                 
+      658 +- **Errors:** setup failures that mean bad configuration (`lis
+          +ten_tcp`: port taken) throw `std::system_error`. Everything on
+          + a connection reports a status: the feed handler treats any fa
+          +ilure as "connection lost" and reconnects (FR-3), whatever its
+          + cause.                                                       
+      659 +                                                              
+      660 +#### 6.4.2 `net`: `LineFramer`                                
+      661 +                                                              
+      662 +```cpp                                                        
+      663 +class LineFramer {                                            
+      664 +public:                                                       
+      665 +  explicit LineFramer(std::size_t max_line);   // longest line
+          + accepted, '\n' excluded; >= 1                                
+      666 +                                                              
+      667 +  /// Calls on_line(std::string_view) for each complete line, 
+          +without its '\n'. The view is                                 
+      668 +  /// valid only during the call. Calls on_overlong() once for
+          + each line longer than max_line,                              
+      669 +  /// as soon as it is seen to be too long, and drops its byte
+          +s up to the next '\n'.                                        
+      670 +  template <class OnLine, class OnOverlong>                   
+      671 +  void feed(std::string_view bytes, OnLine&& on_line, OnOverlo
+          +ng&& on_overlong);                                            
+      672 +                                                              
+      673 +  /// End of stream. Returns true if an unterminated line was 
+          +dropped that was not already                                  
+      674 +  /// reported as overlong (Q6). Leaves the framer empty, read
+          +y for a new connection.                                       
+      675 +  bool finish() noexcept;                                     
+      676 +  void reset() noexcept;                       // drops any pa
+          +rtial line without reporting it                               
+      677 +  std::size_t buffered() const noexcept;       // bytes of the
+          + partial line held                                            
+      678 +                                                              
+      679 +private:                                                      
+      680 +  std::string partial_;      // at most max_line bytes; capaci
+          +ty reserved once                                              
+      681 +  std::size_t max_line_;                                      
+      682 +  bool discarding_ = false;  // inside an overlong line, waiti
+          +ng for its '\n'                                               
+      683 +};                                                            
+      684 +```                                                           
+      685 +```                                                           
+      686 +feed(bytes):                                                  
+      687 +  while bytes not empty:                                      
+      688 +    nl = position of '\n' in bytes (or none)                  
+      689 +    piece = bytes up to nl (or all of bytes)                  
+      690 +    if discarding_:                      # skip the rest of an
+          + overlong line                                                
+      691 +      if nl: discarding_ = false                              
+      692 +    elif partial_.size() + piece.size() > max_line_:          
+      693 +      on_overlong(); partial_.clear(); discarding_ = (nl is no
+          +ne)                                                           
+      694 +    elif nl:                                                  
+      695 +      if partial_ empty: on_line(piece)  # zero copy: a view i
+          +nto the read buffer                                           
+      696 +      else: partial_ += piece; on_line(partial_); partial_.cle
+          +ar()                                                          
+      697 +    else:                                                     
+      698 +      partial_ += piece                  # wait for the rest  
+      699 +    bytes = bytes after nl (or empty)                         
+      700 +```                                                           
+      701 +- A line of exactly `max_line` bytes is accepted; `max_line + 
+          +1` is overlong (§5.1). The feed handler passes `kMaxLineLength
+          +` (256).                                                      
+      702 +- An overlong line is reported **once**, when its byte `max_li
+          +ne + 1` arrives, even if its `'\n'` never comes. Memory stays 
+          +bounded at `max_line` bytes per connection, whatever the peer 
+          +sends.                                                        
+      703 +- An empty line is delivered as an empty view (Q7). `'\r'` is 
+          +not stripped: the protocol ends lines with `'\n'` only, and a 
+          +stray `'\r'` makes the line fail V-1, which is visible in the 
+          +counters.                                                     
+      704 +                                                              
+      705 +#### 6.4.3 `queue`: `BoundedMpscQueue::push_for` (Q1)         
+      706 +                                                              
+      707 +```cpp                                                        
+      708 +enum class PushStatus { kPushed, kTimeout, kClosed };         
+      709 +PushStatus push_for(T&& item, std::chrono::nanoseconds timeout
+          +);   // item moved from ONLY on kPushed                       
+      710 +```                                                           
+      711 +```                                                           
+      712 +push_for(item, timeout):                 # push() and push_for
+          +() share one push_impl, like pop                              
+      713 +  deadline = steady_clock::now() + timeout                    
+      714 +  lock                                                        
+      715 +  if full and not closed_:                                    
+      716 +    ++waiting_producers_                                      
+      717 +    not_full_.wait_until(lock, deadline, until: not full or cl
+          +osed_)                                                        
+      718 +    --waiting_producers_                                      
+      719 +  if closed_: return kClosed                                  
+      720 +  if full:    return kTimeout            # item untouched; the
+          + caller still owns it                                         
+      721 +  items_.push_back(move(item)); unlock; not_empty_.notify_one(
+          +); return kPushed                                             
+      722 +```                                                           
+      723 +`waiting_producers()` counts producers in `push_for` too, so t
+          +he tests can see a feed handler blocked on a full queue.      
+      724 +                                                              
+      725 +#### 6.4.4 `engine`: `FeedHandler`                            
+      726 +                                                              
+      727 +```cpp                                                        
+      728 +struct FeedSource {                                           
+      729 +  std::string id;          // the source id this connection mu
+          +st carry (V-3)                                                
+      730 +  Endpoint endpoint;                                          
+      731 +};                                                            
+      732 +                                                              
+      733 +struct FeedHandlerOptions {                                   
+      734 +  std::chrono::milliseconds poll_interval{100};     // §4: lon
+          +gest time before the stop flag is seen                        
+      735 +  std::chrono::milliseconds connect_timeout{1000};  // Q4     
+      736 +  std::chrono::milliseconds backoff_initial{100};   // Q3     
+      737 +  std::chrono::milliseconds backoff_max{2000};                
+      738 +};                                                            
+      739 +                                                              
+      740 +enum class FeedState : std::uint8_t { kIdle, kConnecting, kCon
+          +nected, kBackoff, kStopped };                                 
+      741 +                                                              
+      742 +class FeedHandler {                                           
+      743 +public:                                                       
+      744 +  static constexpr std::size_t kReadBufferSize = 64 * 1024;   
+      745 +                                                              
+      746 +  /// Throws std::invalid_argument if source.id breaks V-2, th
+          +e host is not numeric IPv4 or the                             
+      747 +  /// port is 0. `out` and `stats` must outlive the handler (§
+          +4, Ownership).                                                
+      748 +  FeedHandler(FeedSource source, BoundedMpscQueue<Quote>& out,
+          + Stats& stats,                                                
+      749 +              FeedHandlerOptions options = {});               
+      750 +  ~FeedHandler();                       // calls stop()       
+      751 +  // Not copyable, not movable: the thread uses `this`.       
+      752 +                                                              
+      753 +  void start();                         // std::logic_error if
+          + already started                                              
+      754 +  void request_stop() noexcept;         // sets the flag and r
+          +eturns at once (Q2)                                           
+      755 +  void stop();                          // request_stop(), the
+          +n join; idempotent; no-op if never started                    
+      756 +                                                              
+      757 +  FeedState state() const noexcept;           // observability
+          +, used by the tests (Q9)                                      
+      758 +  std::uint64_t connections() const noexcept; // successful co
+          +nnects so far                                                 
+      759 +  const std::string& source_id() const noexcept;              
+      760 +                                                              
+      761 +private:                                                      
+      762 +  void run();                                                 
+      763 +  FeedSource source_;                                         
+      764 +  BoundedMpscQueue<Quote>& out_;                              
+      765 +  Stats& stats_;                                              
+      766 +  FeedHandlerOptions options_;                                
+      767 +  std::atomic<bool> stop_{false};                             
+      768 +  std::atomic<FeedState> state_{FeedState::kIdle};            
+      769 +  std::atomic<std::uint64_t> connections_{0};                 
+      770 +  bool started_ = false;                                      
+      771 +  std::thread thread_;                  // last member        
+      772 +};                                                            
+      773 +```                                                           
+      774 +                                                              
+      775 +```                                                           
+      776 +run():                                            # feed-handl
+          +er thread                                                     
+      777 +  framer  = LineFramer(kMaxLineLength)            # fd, framer
+          + and buffer are locals of the thread                          
+      778 +  buffer  = vector<char>(kReadBufferSize)                     
+      779 +  backoff = Backoff(options_.backoff_initial, options_.backoff
+          +_max)                                                         
+      780 +  while not stop_:                                            
+      781 +    state_ = kConnecting                                      
+      782 +    fd = connect_until_stopped()                  # empty Fd o
+          +n failure, timeout or stop                                    
+      783 +    if fd.valid():                                            
+      784 +      ++connections_; state_ = kConnected; backoff.reset()    
+      785 +      end = receive_until_closed(fd, framer, buffer)          
+      786 +      if end == kPeerClosed and framer.finish():  # unterminat
+          +ed last line (Q6)                                             
+      787 +        stats_.ingest.rejected[Format].add()                  
+      788 +      framer.reset()                                          
+      789 +    # fd closed here by ~Fd, on every path                    
+      790 +    if stop_: break                                           
+      791 +    state_ = kBackoff                                         
+      792 +    sleep_unless_stopped(backoff.next())          # after a dr
+          +op: backoff_initial; after failures: doubles                  
+      793 +  state_ = kStopped                                           
+      794 +                                                              
+      795 +connect_until_stopped():                                      
+      796 +  attempt = start_connect(source_.endpoint)                   
+      797 +  if attempt.status != kInProgress:               # loopback: 
+          +connected, or refused at once                                 
+      798 +    return attempt.status == kConnected ? move(attempt.fd) : F
+          +d{}                                                           
+      799 +  deadline = now + options_.connect_timeout                   
+      800 +  while not stop_ and now < deadline:                         
+      801 +    s = finish_connect(attempt.fd, min(options_.poll_interval,
+          + deadline - now))                                             
+      802 +    if s != kInProgress: return s == kConnected ? move(attempt
+          +.fd) : Fd{}                                                   
+      803 +  return Fd{}                                     # timed out 
+          +or stopping; ~Fd closes the half-open socket                  
+      804 +                                                              
+      805 +receive_until_closed(fd, framer, buffer):                     
+      806 +  while not stop_:                                            
+      807 +    if wait_readable(fd, options_.poll_interval) == kTimeout: 
+          +continue                                                      
+      808 +    r = read_some(fd, buffer.data(), buffer.size())           
+      809 +    if r.status == kWouldBlock: continue                      
+      810 +    if r.status == kClosed: return kPeerClosed    # EOF or err
+          +or: reconnect (FR-3)                                          
+      811 +    recv_ns = steady_clock::now() in ns           # one stamp 
+          +per read (Q8)                                                 
+      812 +    accepted = 0; rejected = {}                   # tallied pe
+          +r read, added to Stats once (zero adds skipped)               
+      813 +    abandoned = false                                         
+      814 +    framer.feed(view of r.bytes,                              
+      815 +      on_line = [&](line):                                    
+      816 +        if abandoned: return                                  
+      817 +        q = parse_quote_line(line)                # V-1       
+      818 +        reason = q ? validate(*q, source_.id) : Format   # V-2
+          +..V-6, V-3 against source_.id                                 
+      819 +        if reason != None: ++rejected[reason]; return         
+      820 +        q->recv_ns = recv_ns                                  
+      821 +        if push_until_stopped(move(*q)): ++accepted           
+      822 +        else: abandoned = true                    # stopping: 
+          +drop the rest of this read                                    
+      823 +      on_overlong = [&]: ++rejected[Format])      # §5.1      
+      824 +    add accepted and rejected[] to stats_.ingest              
+      825 +    if abandoned: return kStopped                             
+      826 +  return kStopped                                             
+      827 +                                                              
+      828 +push_until_stopped(quote):                        # waits whil
+          +e the queue is full (backpressure)                            
+      829 +  loop:                                                       
+      830 +    switch out_.push_for(move(quote), options_.poll_interval):
+      831 +      kPushed:  return true                                   
+      832 +      kClosed:  request_stop(); return false      # the queue 
+          +closed under us: nothing more to do                           
+      833 +      kTimeout: if stop_: return false            # the quote 
+          +was never accepted: dropped (Q1)                              
+      834 +                                                              
+      835 +sleep_unless_stopped(d):                          # in poll_in
+          +terval slices                                                 
+      836 +  until = now + d                                             
+      837 +  while not stop_ and now < until: sleep_for(min(options_.poll
+          +_interval, until - now))                                      
+      838 +```                                                           
+      839 +                                                              
+      840 +Why it is correct:                                            
+      841 +- **Backpressure (§6):** while `push_until_stopped` waits, the
+          + thread reads nothing. The kernel receive buffer fills, the TC
+          +P window closes, and the simulator's `send` stops (it waits in
+          + `wait_writable`). No update is dropped while running.        
+      842 +- **Stop is seen within about one `poll_interval` in every sta
+          +te:** `poll` while connected, `finish_connect` slices while co
+          +nnecting, sleep slices in backoff, `push_for` slices while the
+          + queue is full. `Application` (M8) calls `request_stop()` on e
+          +very handler, then `stop()` on each, so shutdown takes about o
+          +ne interval in total, not one per source (Q2).                
+      843 +- **A full queue at shutdown (§7):** the handlers are stopped 
+          +and joined *before* the ingest queue is closed, and the aggreg
+          +ator is still running at that point, popping batches. A handle
+          +r blocked on a full queue therefore gets its push through with
+          +in one aggregator batch; that quote is accepted and will be ag
+          +gregated, and the handler sees the stop flag right after. `pus
+          +h_for` matters only when nothing is draining (tests, or `Appli
+          +cation` unwinding after an error): then the push times out, th
+          +e handler sees the flag and drops that quote and the rest of i
+          +ts read. Those quotes were never accepted into the queue, so F
+          +R-14 ("every update already accepted is aggregated") still hol
+          +ds.                                                           
+      844 +- **Other sources keep running (FR-3):** each handler has its 
+          +own thread, socket and backoff. They share only the queue (mut
+          +ex) and `Stats` (atomics).                                    
+      845 +- **Shared state:** `stop_`, `state_` and `connections_` are a
+          +tomics, read by other threads only for observability. No data 
+          +is published through them. The socket, framer and buffer are l
+          +ocals of `run()`, so no other thread can reach them.          
+      846 +- **No leaked fds:** the only descriptors are `Fd` locals of `
+          +run()`, closed on every path out of their scope. A connect tha
+          +t is abandoned (timeout, stop) is closed the same way.        
+      847 +- **Line accounting:** for each connection, lines + overlong l
+          +ines + a dropped partial line = `accepted` + Σ`rejected`, apar
+          +t from lines dropped at stop. The tests use this.             
+      848 +- **An exception escaping `run()`** ends the process through `
+          +std::terminate`, as for the aggregator (DD-21 Q8). Connection-
+          +level failures are statuses, not exceptions, so this means out
+          + of memory.                                                   
+      849 +                                                              
+      850 +`Backoff` (header-only, no threads): `next()` returns the curr
+          +ent delay and doubles it, capped at `max`; `reset()` goes back
+          + to `initial`. So consecutive failures wait 100, 200, 400, 800
+          +, 1600, 2000, 2000 ms, and a drop after a successful connectio
+          +n waits 100 ms.                                               
+      851 +                                                              
+      852 +**Wording changes if approved:** §4 (FeedHandler row) says it 
+          +wakes when "main calls `shutdown(fd)`", and the §7 diagram say
+          +s "set stop flag, shutdown(fd)". With Q2 both become "`request
+          +_stop()` on every handler, then join", and the "Blocks on" col
+          +umn gets "`push_for` while the ingest queue is full".         
+      853 +                                                              
+      854 +#### 6.4.5 `sim`: `LineGenerator`, `FeedSimulator`, `mda_feed_
+          +sim`                                                          
+      855 +                                                              
+      856 +```cpp                                                        
+      857 +struct GeneratedLine {                                        
+      858 +  std::string text;          // without '\n'                  
+      859 +  RejectReason expected;     // None for a valid line, else th
+          +e rule it breaks (Q12)                                        
+      860 +};                                                            
+      861 +                                                              
+      862 +class LineGenerator {                       // no I/O, no thre
+          +ads, deterministic                                            
+      863 +public:                                                       
+      864 +  /// Throws std::invalid_argument if instruments is empty or 
+          +invalid_ratio is outside [0, 1].                              
+      865 +  LineGenerator(std::string source, std::vector<std::string> i
+          +nstruments,                                                   
+      866 +                double invalid_ratio, std::uint64_t seed);    
+      867 +  GeneratedLine next(std::int64_t ts_ns);   // ts_ns from the 
+          +caller's clock, so tests are repeatable                       
+      868 +};                                                            
+      869 +                                                              
+      870 +struct SimSource { std::string id; std::uint16_t port = 0; }; 
+          +  // port 0: any free port (tests)                            
+      871 +struct FeedSimulatorConfig {                                  
+      872 +  std::vector<SimSource> sources;                             
+      873 +  std::vector<std::string> instruments;                       
+      874 +  double rate = 1000.0;            // lines per second per sou
+          +rce, invalid ones included; 0 = no pacing                     
+      875 +  double invalid_ratio = 0.0;                                 
+      876 +  std::uint64_t seed = 42;         // source i uses seed + i  
+      877 +};                                                            
+      878 +                                                              
+      879 +class FeedSimulator {                                         
+      880 +public:                                                       
+      881 +  explicit FeedSimulator(FeedSimulatorConfig config);   // bin
+          +ds every listener now; std::system_error                      
+      882 +  ~FeedSimulator();                                     // cal
+          +ls stop()                                                     
+      883 +  void start();                                               
+      884 +  void stop();                                          // set
+          +s the flag, joins every thread; idempotent                    
+      885 +  std::uint16_t port(std::size_t source) const;         // the
+          + bound port (port 0 resolved)                                 
+      886 +  std::uint64_t lines_sent(std::size_t source) const;         
+      887 +};                                                            
+      888 +                                                              
+      889 +/// §10 command line. Returns the config, or a message for std
+          +err.                                                          
+      890 +std::variant<FeedSimulatorConfig, std::string> parse_feed_sim_
+          +args(const std::vector<std::string>& args);                   
+      891 +```                                                           
+      892 +                                                              
+      893 +**`LineGenerator`:**                                          
+      894 +- **Random numbers:** `std::mt19937_64` (its output is fixed b
+          +y the standard), and doubles in [0, 1) made from its top 53 bi
+          +ts by hand. The standard distributions (`uniform_real_distribu
+          +tion` and the rest) are not specified exactly, so libstdc++ an
+          +d libc++ would give different lines for the same seed (Q11).  
+      895 +- **Random walk with mean reversion, per instrument:** instrum
+          +ent k starts at `base = 1.0 + 0.25·k`; each valid line moves i
+          +ts mid by `0.05·(base − mid) + tick·u` with `u` uniform in [−1
+          +, 1] and `tick = base·1e-5`. The spread is 1 to 5 ticks. Pulli
+          +ng the mid back towards `base` keeps independently seeded sour
+          +ces close to each other, as real venues are, so the aggregated
+          + book is realistic and is sometimes crossed across sources (wh
+          +ich exercises the flag). Prices are written with `std::to_char
+          +s` (fixed, 6 decimals): locale-independent, like the parser.  
+      896 +- **Invalid lines:** with probability `invalid_ratio` the line
+          + is replaced by one invalid line, of a kind chosen uniformly: 
+          +wrong field count, unparsable number, line over 256 bytes (all
+          + V-1), bad id character (V-2), another source's id (V-3), nega
+          +tive bid (V-4), bid above offer (V-5), timestamp 0 (V-6). The 
+          +walk advances only on valid lines.                            
+      897 +                                                              
+      898 +**`FeedSimulator`:** one thread per source (§4, sim process). 
+          +Each thread:                                                  
+      899 +```                                                           
+      900 +serve(source i):                                              
+      901 +  gen = LineGenerator(id, instruments, invalid_ratio, seed + i
+          +)                                                             
+      902 +  while not stop:                                             
+      903 +    if wait_readable(listener, 100ms) == kTimeout: continue   
+      904 +    conn = accept_tcp(listener); if not conn.valid(): continue
+      905 +    while not stop and the peer is connected:          # one c
+          +lient at a time; others wait in the backlog                   
+      906 +      every 1 ms tick: due = rate × elapsed − sent      # rate
+          + 0: batches of 256 lines, no pacing                           
+      907 +      append `due` lines to the send buffer, ts = max(system_c
+          +lock now, last ts + 1)                                        
+      908 +      send it: send_some, wait_writable(100ms) while the clien
+          +t's window is closed (backpressure)                           
+      909 +    # conn closed by ~Fd; back to accept, so a reconnecting fe
+          +ed handler is served again                                    
+      910 +```                                                           
+      911 +The generator keeps its state across connections. Timestamps c
+          +ome from `system_clock` (a source's event time) and strictly i
+          +ncrease per source.                                           
+      912 +                                                              
+      913 +**`mda_feed_sim`:** `--sources SRC_A:7001,SRC_B:7002 --instrum
+          +ents EURUSD,GBPUSD [--rate 1000] [--invalid-ratio 0] [--seed 4
+          +2]`. It blocks SIGINT and SIGTERM before starting the threads,
+          + starts the simulator, waits in `sigwait`, stops it, prints th
+          +e lines sent per source, and returns 0. Bad arguments print a 
+          +message and the usage to stderr and return 2.                 
+      914 +                                                              
+      915 +#### 6.4.6 Open questions (draft: for review)                 
+      916 +                                                              
+      917 +| # | Question | Options | Recommendation |                   
+      918 +|---|---|---|---|                                             
+      919 +| Q1 | How does `stop()` end a push that is blocked on a full 
+          +ingest queue? | (a) add `push_for` (timed push) to `BoundedMps
+          +cQueue`; the handler retries in `poll_interval` slices and giv
+          +es up only when stop is requested; (b) keep the blocking `push
+          +` and rely on §7: the aggregator is still draining, so the pus
+          +h completes; (c) `stop()` closes the ingest queue | **(a).** U
+          +nder §7, (a) and (b) behave the same: the push completes. (a) 
+          +also guarantees that `stop()` and the destructor return when n
+          +othing drains (a test with no consumer, or `Application` unwin
+          +ding after an error), where (b) hangs. (c) would break the oth
+          +er handlers' pushes and take the queue's close away from the s
+          +hutdown order. Cost: one function in the M4 queue (a change to
+          + DD-20's interface) and three queue tests. |                  
+      920 +| Q2 | How does `stop()` wake the thread? | (a) an atomic stop
+          + flag checked at least every `poll_interval` (100 ms) in every
+          + wait, plus `request_stop()` so all handlers are signalled bef
+          +ore any is joined; (b) a wake-up `eventfd` per handler, polled
+          + together with the socket, for an immediate stop; (c) main cal
+          +ls `shutdown(fd)` on the handler's socket, as §4 says today | 
+          +**(a).** It is what §4 specifies, it is simple, and shutdown c
+          +osts about 100 ms in total. (b) is the upgrade if that is too 
+          +slow (one more fd and `poll` entry per handler). (c) races: ma
+          +in could call `shutdown` on a descriptor the handler has just 
+          +closed and the number reused for another socket. |            
+      921 +| Q3 | Backoff limits | (a) start at 100 ms, double after each
+          + failed attempt, cap at 2 s, reset after a successful connect;
+          + after a drop, wait 100 ms before reconnecting; no jitter; all
+          + in `FeedHandlerOptions`; (b) a fixed 1 s retry; (c) as (a) wi
+          +th random jitter | **(a).** Fast recovery from a short drop, a
+          +t most one attempt every 2 s against a source that is down. Ji
+          +tter prevents many clients hitting one server at once; here ea
+          +ch source is a different server with one client, so it adds no
+          +thing. Tests pass their own values (for example 1 h to show th
+          +at stop interrupts the wait). |                               
+      922 +| Q4 | How is connect done? | (a) non-blocking `connect`, then
+          + `finish_connect` in `poll_interval` slices up to `connect_tim
+          +eout` (1 s), which counts as a failed attempt; (b) blocking `c
+          +onnect` | **(a).** A blocking `connect` to an unreachable host
+          + can take minutes (SYN retries) and cannot see the stop flag. 
+          +On loopback a connect succeeds or is refused at once, so the t
+          +imeout only matters for a remote host. |                      
+      923 +| Q5 | Host names | (a) numeric IPv4 only (`inet_pton`), check
+          +ed in the constructor; (b) names resolved with `getaddrinfo` |
+          + **(a).** `getaddrinfo` can block for seconds on DNS and canno
+          +t be interrupted, so stop would not be prompt. Everything here
+          + is loopback. The CLI (FR-15, M8) rejects names with a clear m
+          +essage. |                                                     
+      924 +| Q6 | Data without `'\n'` when the connection drops | (a) dro
+          +p it and count V-1; (b) drop it silently; (c) parse it as a li
+          +ne | **(a).** The line was cut, so it is not trustworthy, and 
+          +(c) is dangerous: a price cut from `1.08419` to `1.084` still 
+          +parses and validates. Counting it keeps every line visible in 
+          +the counters. An overlong line cut by the drop has already bee
+          +n counted once and is not counted again. A partial line droppe
+          +d at stop is not counted (we closed the connection, the source
+          + did not). |                                                  
+      925 +| Q7 | An empty line | (a) delivered to the parser and counted
+          + V-1 (wrong field count); (b) skipped silently | **(a).** The 
+          +protocol has no empty lines or keep-alives, so an empty line i
+          +s a malformed line, and every line received ends up either acc
+          +epted or rejected. |                                          
+      926 +| Q8 | Which clock stamps `recv_ns` | (a) `steady_clock`, once
+          + per read, shared by the lines of that read; (b) `system_clock
+          +` | **(a).** `recv_ns` is for latency inside the process (feed
+          + handler → publisher, §11), which needs a clock that never jum
+          +ps. One clock read per read, not per line. Comparing with the 
+          +source's `ts_ns` (feed latency) would need (b) and synchronise
+          +d clocks; it is not a requirement. |                          
+      927 +| Q9 | Connection state and counts | (a) `state()` and `connec
+          +tions()` on each `FeedHandler` (per source, observability like
+          + the M4 wait counters); (b) new counters in `Stats` | **(a).**
+          + They are per source, which is what an operator needs and what
+          + the tests wait on (`state() == kBackoff` shows that the handl
+          +er is in its backoff). `Stats` stays the FR-13 set; M8 can pri
+          +nt the per-source values at shutdown. |                       
+      928 +| Q10 | Where the socket tests live | (a) `tests/integration/`
+          + as a second executable `mda_integration_tests`, with ctest la
+          +bels `unit` and `integration`; `thread_helpers.hpp` moves to `
+          +tests/common/`; (b) everything in `mda_tests` | **(a).** The r
+          +oadmap layout already has `tests/integration/`. Unit tests sta
+          +y free of sockets (NFR-6), and `ctest -L unit` runs them alone
+          +. Cost: a second `gtest_main` link and one more helper move. |
+      929 +| Q11 | Simulator random numbers | (a) `mt19937_64` plus our o
+          +wn bits-to-double mapping; (b) `std::uniform_real_distribution
+          +` | **(a).** The engine is specified exactly; the distribution
+          +s are not, so (b) would give different lines for the same seed
+          + under GCC and Clang (libc++). |                              
+      930 +| Q12 | Does the generator know the validation rules? | (a) ea
+          +ch line carries the `RejectReason` it should get; `sim` depend
+          +s on `core`; (b) the simulator only writes text | **(a).** The
+          + tests can check every generated line against `parse_quote_lin
+          +e` and `validate`, so a wrong invalid line is caught, and M8's
+          + end-to-end test can compare the simulator's counts with `Stat
+          +s::ingest`. `sim` is domain code (it writes quotes), so depend
+          +ing on `core` keeps the area rules. |                         
+      931 +                                                              
+      932 +#### 6.4.7 Tests                                              
+      933 +                                                              
+      934 +Layout (Q10):                                                 
+      935 +```                                                           
+      936 +tests/common/thread_helpers.hpp                    moved from 
+          +tests/unit/                                                   
+      937 +tests/unit/net/fd_test.cpp, line_framer_test.cpp   mda_tests (
+          +pipes only, no sockets)                                       
+      938 +tests/unit/queue/bounded_mpsc_queue_test.cpp       + push_for 
+          +tests                                                         
+      939 +tests/unit/engine/backoff_test.cpp                            
+      940 +tests/unit/sim/line_generator_test.cpp, feed_sim_cli_test.cpp 
+      941 +tests/integration/test_server.hpp                  in-test TCP
+          + server built on the net helpers                              
+      942 +tests/integration/net/tcp_test.cpp                 mda_integra
+          +tion_tests                                                    
+      943 +tests/integration/engine/feed_handler_test.cpp                
+      944 +tests/integration/sim/feed_simulator_test.cpp                 
+      945 +```                                                           
+      946 +**How the socket tests avoid sleeps:**                        
+      947 +- **Ordering on one connection:** to know that the handler has
+          + processed some lines, the server sends them followed by a val
+          +id *sentinel* line, and the test pops the sentinel from the qu
+          +eue. Lines on one connection are handled in order, so everythi
+          +ng before the sentinel has been counted.                      
+      948 +- **Counters** are read after `stop()` (the join gives happens
+          +-before). A relaxed counter is not a synchronisation channel (
+          +M5 learning).                                                 
+      949 +- **States** are waited for with `spin_until_for` on `state()`
+          +, `connections()`, `waiting_producers()` or the server's `acce
+          +pt`, each with a 10 s deadline that fails the test instead of 
+          +hanging it.                                                   
+      950 +- **"stop() returns promptly"** is shown by making the slow pa
+          +th an hour long (backoff or connect timeout of 1 h, or no cons
+          +umer at all) and requiring `stop()`, run on a helper thread, t
+          +o return within the 10 s deadline. No test asserts a tight tim
+          +e.                                                            
+      951 +- **No leaked fds:** a fixture counts the entries in `/proc/se
+          +lf/fd` in `SetUp` and checks the same count in `TearDown`, aft
+          +er the handler and the server are destroyed. ctest runs each t
+          +est in its own process, so other tests cannot disturb the coun
+          +t.                                                            
+      952 +                                                              
+      953 +`LineFramer` (table, `max_line` = 256; each row: chunks fed in
+          + order, expected lines, expected overlong count, expected `fin
+          +ish()`):                                                      
+      954 +`OneLineOneChunk`, `LineSplitAcrossChunks`, `ByteByByte`, `Sev
+          +eralLinesOneChunk`, `ChunkEndsAtNewline`, `ChunkStartsWithNewl
+          +ine`, `EmptyLine`, `ExactlyMaxLength` (256 bytes: delivered), 
+          +`OneOverMaxLength` (257: overlong, then the next line still fr
+          +amed), `OverlongAcrossManyChunks` (counted once), `OverlongRea
+          +chedAcrossChunkBoundary` (256 bytes, then `"x\n"`), `OverlongW
+          +ithoutNewlineAtDisconnect` (counted once, `finish()` false), `
+          +PartialLineAtDisconnect` (`finish()` true), `NothingPendingAtD
+          +isconnect`, `FinishResetsForNextConnection`.                  
+      955 +                                                              
+      956 +`Fd` (with `pipe2(O_CLOEXEC)`; "closed" means `fcntl(fd, F_GET
+          +FD)` fails with `EBADF`): `ClosesOnDestruction`, `MoveConstruc
+          +tionTransfersOwnership` (the moved-from `Fd` closes nothing), 
+          +`MoveAssignmentClosesOldFd`, `SelfMoveAssignmentKeepsFd`, `Rel
+          +easeGivesUpOwnership`, `ResetClosesAndTakesNew`, `DefaultIsInv
+          +alid`.                                                        
+      957 +                                                              
+      958 +`BoundedMpscQueue::push_for`: `PushForOnFullTimesOutAndKeepsIt
+          +em` (zero timeout: `kTimeout`, the string item not moved from)
+          +; `PushForBlocksUntilPop` (10 s timeout, `waiting_producers() 
+          +== 1`, then a pop: `kPushed`); `PushForWokenByClose` (`kClosed
+          +`, item kept); `PushForAfterCloseReturnsClosed`.              
+      959 +                                                              
+      960 +`Backoff` (table): `StartsAtInitial`, `DoublesEachTime`, `Caps
+          +AtMax`, `ResetGoesBackToInitial`, `InitialAboveMaxIsCapped`.  
+      961 +                                                              
+      962 +`LineGenerator`: `SameSeedSameLines` (2 000 lines, same timest
+          +amps); `DifferentSeedDifferentLines`; `EveryLineMatchesItsTag`
+          + (100 000 lines at ratio 0.2: each line through `parse_quote_l
+          +ine` and `validate`, or the length check for the overlong kind
+          +, gives exactly its `expected`); `InvalidRatioWithinTolerance`
+          + (table: ratios 0, 0.01, 0.1, 0.5, 1; 100 000 lines; the inval
+          +id fraction within ±0.005, which is over 5 standard deviations
+          + at 0.1, so the test checks for bias and cannot fail by chance
+          +); `EveryInvalidKindOccurs`; `ValidLinesStayPositiveAndUncross
+          +ed` (1 000 000 lines).                                        
+      963 +`parse_feed_sim_args` (table): the §10 example; defaults; miss
+          +ing `--sources`; bad port; duplicate source id; bad id (V-2); 
+          +ratio outside [0, 1]; negative rate; unknown option.          
+      964 +                                                              
+      965 +TCP helpers (integration): `ListenOnPortZeroGetsAPort`; `Conne
+          +ctAcceptRoundTrip`; `ConnectToClosedPortFails` (bind, read the
+          + port, close the listener, connect: `kFailed`); `ReadSeesEofAf
+          +terPeerCloses`; `SendToClosedPeerReportsClosed` (no `SIGPIPE`)
+          +.                                                             
+      966 +                                                              
+      967 +`FeedHandler` (integration, against `TestServer` on port 0, th
+          +e fd-count fixture on every test):                            
+      968 +- `ValidLinesReachQueueWithRecvNs`: three valid lines sent in 
+          +uneven pieces. The queue holds three quotes in order, every fi
+          +eld matches, and `recv_ns` lies between a `steady_clock` read 
+          +before the send and one after the pop. `accepted` = 3.        
+      969 +- `RejectsAndCountsEachRule` (table, one handler per row): V-1
+          + field count, V-1 bad number, V-1 trailing garbage, V-1 empty 
+          +line, V-1 overlong line (300 bytes), V-2, **V-3 another source
+          +'s id**, V-4 NaN and negative, V-5, V-6. Each row sends its li
+          +ne and then a sentinel; after popping the sentinel and `stop()
+          +`, `rejected[row's rule]` = 1, every other `rejected` is 0, `a
+          +ccepted` = 1 (the sentinel), and the queue held nothing else. 
+      970 +- `PartialLineAtDisconnectCountedAsFormat`: the server sends a
+          + valid line and `"SRC_A,EUR"`, then closes. After reconnect an
+          +d a sentinel: `rejected[Format]` = 1.                         
+      971 +- `ReconnectsAfterServerDropsConnection`: the server accepts, 
+          +sends line A, the test pops it, the server closes; the server 
+          +accepts again (the handler reconnected after its backoff), sen
+          +ds line B, the test pops it. `connections()` = 2.             
+      972 +- `RetriesUntilServerAppears`: no listener at first (the port 
+          +of a closed listener): the handler reaches `kBackoff`; the tes
+          +t then listens on that port and accepts, and a line gets throu
+          +gh. (If the port has been taken in between, the test picks ano
+          +ther one; it is the only test that has to reuse a port.)      
+      973 +- `OtherSourceKeepsRunningWhileOneIsDown`: two handlers on one
+          + queue, servers A and B. A's server closes and stops listening
+          +; A reaches `kBackoff`; B's next line still reaches the queue.
+      974 +- `StopWhileConnected`: connected and idle (`state() == kConne
+          +cted`); `stop()` returns.                                     
+      975 +- `StopWhileReconnecting`: no server, `backoff_initial` = 1 h;
+          + after `state() == kBackoff`, `stop()` returns within the dead
+          +line, so the backoff wait was interrupted.                    
+      976 +- `StopWhileConnecting`: a listener with backlog 0 whose accep
+          +t queue the test has already filled, so Linux drops the handle
+          +r's SYN and its connect stays in progress; `connect_timeout` =
+          + 1 h. After `state() == kConnecting`, `stop()` returns. *Cavea
+          +t:* this relies on Linux behaviour; if it proves unreliable in
+          + WSL I will report it rather than weaken it silently.         
+      977 +- `StopWhileBlockedOnFullQueue`: ingest capacity 1, no consume
+          +r. The server sends three lines; the test waits for `waiting_p
+          +roducers() == 1`, then `stop()` returns. The queue holds the f
+          +irst quote, `accepted` = 1, and the blocked quote was dropped 
+          +(Q1).                                                         
+      978 +- `ShutdownOrderDeliversBlockedQuote` (§7): as above, but a he
+          +lper thread calls `stop()` while the test pops: popping frees 
+          +space, so the blocked quote goes in. The test asserts that eve
+          +ry quote it popped was counted in `accepted` and that `stop()`
+          + returned, not an exact count (how many lines the handler read
+          + before seeing the flag depends on timing).                   
+      979 +- `HandlerAgainstSimulator`: a `FeedSimulator` (rate 0, invali
+          +d ratio 0.1, port 0) and a handler; the test pops 1 000 quotes
+          +, stops both, and checks that every quote is from the configur
+          +ed source and valid, and that `accepted` + Σ`rejected` ≥ 1 000
+          + lines with no V-3 rejections other than the generator's spoof
+          +ed lines.                                                     
+      980 +- `FeedHandlerLifecycle`: `stop()` without `start()`; `stop()`
+          + twice; destructor while connected; `start()` twice throws; co
+          +nstructor rejects a bad id, a host name and port 0.           
+      981 +                                                              
+      982 +`FeedSimulator` (integration): `ServesGeneratorLines` (a raw c
+          +lient reads 500 lines; apart from the timestamp field they equ
+          +al a `LineGenerator` with the same seed); `TimestampsStrictlyI
+          +ncrease`; `ServesNextClientAfterDisconnect`; `StopWhileClientN
+          +otReading` (the client never reads, so the simulator is blocke
+          +d in `wait_writable`; `stop()` returns); `StopWithNoClient`.  
+      983 +                                                              
+      984 +All of these run under the `debug`, `asan` and `tsan` presets,
+          + and a temporary mutation run checks that the tests catch the 
+          +rules (as in M5): for example `>=` for the 256-byte limit, an 
+          +overlong line counted per chunk, no V-3 check, `push` instead 
+          +of `push_for`, no backoff reset, and a partial line not counte
+          +d at disconnect.                                              
+      985 +                                                              
+      986  ---
+      987 
+      988  ## 7. Clean shutdown sequence
+
+● Two test descriptions are vague; I'll tighten them to exact checks.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now I'll fill in the AI-response line for #57.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've written the M6 design into docs/requirements.md as a new §6.4. No code is
+  written yet. It's waiting for your review.
+
+  Starting checks
+  - M0–M5 are tagged and the tree was clean.
+  - The last prompt-log entry was #56, and it was already committed. Your prompt
+    is logged as #57.
+  - M6 started at 17:39:50 UTC, taken from the session file.
+
+  What §6.4 contains
+  - Classes and areas.
+    - net: Fd, the TCP helpers and LineFramer. None of them uses a domain type;
+      the framer takes the 256-byte limit as a constructor argument.
+    - engine: FeedHandler and a small Backoff.
+    - sim: LineGenerator (no input/output), FeedSimulator (one thread per
+      source) and the command-line parser for mda_feed_sim.
+  - Interfaces, plus pseudocode for the framer and the feed-handler loop:
+    connect, receive, push, reconnect with backoff, and stop, with an argument
+    for why it is correct.
+  - A push blocked on a full ingest queue at shutdown. Under the §7 order the
+    feed handlers are joined before the queue is closed, and the aggregator is
+    still draining. So the blocked push goes through, that quote is accepted and
+    later aggregated, and the handler then sees the stop flag.
+  - Twelve open questions (Q1–Q12), each with a recommendation. These need your
+    decision most:
+    - Q1: add a timed push_for to the M4 queue, so stop() and the destructor
+      can't hang when nothing is draining the queue. This changes the queue
+      interface you approved in DD-20.
+    - Q2: stop uses a flag checked every 100 ms, plus a request_stop() so all
+      handlers are signalled before any is joined. This replaces the
+      shutdown(fd) that §4 and §7 mention, because calling it from main can hit
+      a descriptor that the handler has already closed and the system has
+      reused.
+    - Q3 (backoff): 100 ms doubling to a 2 s cap, reset after a successful
+      connect, no jitter.
+    - Q4/Q5: connects are non-blocking with a 1 s timeout, and hosts must be
+      numeric IPv4 addresses (a DNS lookup can't be interrupted).
+    - Q6/Q7: a partial line left at disconnect is counted as V-1 (a cut price
+      can still parse as a valid one), and so is an empty line.
+    - Q8: recv_ns comes from steady_clock, read once per read.
+    - Q10: a separate mda_integration_tests executable in tests/integration/.
+      thread_helpers.hpp would move to tests/common/.
+    - Q12: each generated line carries the reject reason it should get, so the
+      tests can check every invalid line against the real parser and validator.
+  - Test plan. Named rows for every case you listed, plus a mutation run at the
+    end, as in M5.
+    - No sleeps: a sentinel line shows that the earlier lines were processed,
+      and the tests wait on states with a deadline.
+    - "stop() returns promptly": the slow path is set to one hour, and stop()
+      must still return within the 10 s deadline.
+    - Leaked fds: every handler test counts the entries in /proc/self/fd before
+      and after.
+
+  Caveat: StopWhileConnecting needs a connect that stays in progress. It gets
+  one by filling a listener's accept queue, which makes Linux drop the handler's
+  connection request. I haven't checked that this works under WSL. If it
+  doesn't, I'll tell you rather than quietly weaken the test.
+
+  Do you approve §6.4 and the twelve recommendations as written, or do you want
+  to change any of them first?
+
+❯ Reviewing 6.4. What is non blocking in TCP helpers?
+
+  CP helpers      net (tcp.hpp/.cpp)      none    Listen on loopback, accept,
+  non-blocking connect, wait for readiness, read, send. All sockets are
+  non-blocking and close-on-exec
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● "Non-blocking" is a mode set on each socket when it's created (SOCK_NONBLOCK).
+  In that mode, accept, connect, recv and send never wait. If they can't finish
+  straight away, they return at once with "would block" (EAGAIN, or EINPROGRESS
+  for connect).
+
+  The only place a thread waits is a poll with a timeout: wait_readable,
+  wait_writable and finish_connect. That's the point of the design. Every wait
+  ends within poll_interval (100 ms), so the thread always gets back to its stop
+  flag.
+
+  This is what each call would do if its socket were blocking:
+
+  Call: connect
+  Blocking behaviour: Waits for the TCP handshake. To an unreachable host that
+    can take minutes (SYN retries), and the stop flag is never seen.
+  Non-blocking behaviour: Returns EINPROGRESS at once. finish_connect then
+    polls in 100 ms slices up to the 1 s timeout (Q4).
+  ────────────────────────────────────────
+  Call: send (simulator)
+  Blocking behaviour: Waits until all the data fits in the kernel buffer. When
+    the feed handler is applying backpressure, that can be forever, so the
+    simulator can't stop.
+  Non-blocking behaviour: Writes what fits and returns. wait_writable waits
+    for space in 100 ms slices.
+  ────────────────────────────────────────
+  Call: accept
+  Blocking behaviour: Can block even after poll said "readable". If the client
+    resets before accept runs, its connection leaves the backlog, and accept
+    waits for the next one.
+  Non-blocking behaviour: Returns "nothing pending" (an empty Fd), and the
+    loop goes back to poll.
+  ────────────────────────────────────────
+  Call: recv
+  Blocking behaviour: Usually returns at once after poll says readable. Linux
+    can report readiness falsely, though (for example, a packet dropped on a
+    bad checksum), and then recv blocks.
+  Non-blocking behaviour: Returns kWouldBlock, and the loop polls again.
+
+  So connect and send really need the mode. For accept and recv it's a safety
+  net against the rare cases where poll says "ready" and the call would still
+  block.
+
+  "Close-on-exec" in the same row is unrelated: it stops sockets leaking into
+  child processes that we start.
+
+  The table row lists "non-blocking connect" as one item and then says all
+  sockets are non-blocking, which reads as if only connect were special. Should
+  I reword the row to: "Listen on loopback, accept, connect, read, send. Every
+  socket is non-blocking, so these calls never wait; all waiting is in poll with
+  a timeout, so the caller can check its stop flag"?
+
+❯ Assignment document has mentioned that sources can be simulated within the
+  application. Lets dump this tcp/ip logic totally. Lets have one data
+  generator classes seeded with seed to create different stream. Every consumer
+  thread should use it to create synthetic data and push into MPSC queue.
+
+  Scope boundaries
+  Sources may be simulated within the application. External network
+  connectivity, databases, graphical interfaces and production
+  deployment infrastructure are not required. Use synthetic data only.
+
+∷ Interrupted · What should Claude do instead?
+
+❯ Assignment document has mentioned that sources can be simulated within the
+  application. Lets dump this simulator app and tcp/ip connections to connect
+  it  totally. Lets have one data generator class seeded with seeds to create
+  different streams. Every consumer thread should use it to create synthetic
+  data and push into MPSC queue.
+
+  Scope boundaries
+  Sources may be simulated within the application. External network
+  connectivity, databases, graphical interfaces and production
+  deployment infrastructure are not required. Use synthetic data only.
+
+● Before redesigning, I'll log this prompt (and the interrupted first attempt)
+  and close #58.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Four decisions need your input before I rewrite §6.4, since each changes what
+  gets rebuilt. I'm assuming "every consumer thread" means the per-source feed
+  threads, the producers on the MPSC queue, with the aggregator as their only
+  consumer. · summary
+
+● Answered Claude's questions:
+  ⎿  · You've dropped TCP on the ingest side (simulator → feed handlers). The
+     output side was designed in review (DD-9, FR-9/11/16) as a TCP publisher
+     that clients use with SNAPSHOT and SUBSCRIBE (M7). The brief's scope note
+     ('external network connectivity not required') applies to it as well. What
+     should happen to the publisher? → Decide later at M7
+     · What should the generator give each source thread: text lines in the §5.1
+     feed format that the thread parses (parse_quote_line, then validate), or
+     Quote structs built directly? → Text lines, then parse (Recommended)
+     · How fast should each simulated source generate quotes? → Configurable
+     rate, 0 = max (Recommended)
+     · The TCP design draft of §6.4 is uncommitted. The M0 learning says to
+     commit the original design before changing it, so the history shows what
+     the AI proposed and what you changed (as with DD-4 → DD-5). What should I
+     do with it? → Do not add big section about it. As we are discarding it just
+     add brief section and mention it has been dropped and used simpler
+     apporach to keep complexity low.
+
+● Your answers are in: the publisher question waits until M7, generated lines
+  are parsed as text, the rate is configurable, and the TCP draft becomes a
+  short note. I'm logging those and rewriting §6.4, after checking how the
+  parser handles line length. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The parser already rejects lines over 256 bytes as V-1, so no framer is
+  needed. Now I'll replace §6.4 with the in-process design.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I referenced a Pacer without defining it, so I'll add it to the class table
+  and give its interface.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Next, I'll record the decision as DD-22 and fill in the prompt-log responses.
+
+  Ran 1 shell command (ctrl+o to expand)
+● I've rewritten §6.4 in docs/requirements.md for in-process sources. No code is
+  written yet; the design is waiting for your review. As you asked, the dropped
+  TCP design is down to one short paragraph saying it was replaced by a simpler
+  approach to keep complexity low.
+
+  The new design
+  - QuoteGenerator (sim area, no threads or I/O): one seeded stream for each
+    source; source i uses seed + i.
+    - It writes lines in the §5.1 format, from a random walk per instrument that
+      is pulled back towards a starting price, so the sources stay close to
+      each other.
+    - A configurable ratio of the lines are invalid, spread over eight kinds
+      that cover V-1 to V-6, including spoofing another source's id (V-3).
+    - Each line is tagged with the rule it should break, so the tests can check
+      counts exactly.
+  - FeedHandler (engine, one thread per source): generate → parse → validate →
+    stamp recv_ns → push.
+    - It paces itself in 1 ms ticks to the configured rate (0 means as fast as
+      possible).
+    - An optional max_lines makes the handler stop on its own after N lines,
+      which gives exact counts in tests.
+    - request_stop() lets the application signal every handler before joining
+      any of them.
+  - BoundedMpscQueue::push_for (a timed push) is still needed, so that stop()
+    can't hang on a full queue when nothing is draining it.
+  - Shutdown with a full queue: under the §7 order the aggregator is still
+    draining when the handlers are stopped, so a blocked push goes through and
+    nothing accepted is lost. If nothing drains, the push times out and that one
+    quote, which was never accepted, is dropped.
+  - Tests are all in mda_tests: no sockets, no integration executable and no
+    sleeps.
+
+  What goes away: Fd, the TCP helpers, the line framer, reconnect and backoff,
+  and the mda_feed_sim app. §6.4.4 lists the edits to other sections that I'll
+  apply once you approve:
+  - FR-1 changes to simulated sources.
+  - FR-3 (reconnect) is struck through as "removed in review".
+  - The §1, §7 and §8 diagrams, §4, §9 and §10 are updated.
+  - The roadmap's M6 and M8 change to match.
+
+  Records: your decision and the four answers are in DD-22, and prompts #58–#61
+  are logged. I read "every consumer thread" as the per-source feed threads (the
+  producers on the queue), and said so in DD-22.
+
+  Open questions: there are eight (Q1–Q8). These need your attention most:
+  - Q1: adding push_for changes the queue interface you approved in DD-20.
+  - Q4: I recommend adding max_lines.
+  - Q7: recv_ns is stamped with steady_clock once a line has passed validation,
+    because there is no network receive any more.
+  - Q8: the generator lives in its own sim area rather than core, so a real feed
+    could replace it later without touching core.
+
+  Do you approve §6.4 and its eight recommendations as written, or do you want
+  to change any of them first?
+
+❯ whats the use of pacer while we have configurable rate feedhandlers to tune
+  rate at source?
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The Pacer isn't a second rate control. It's the code that applies the
+  configured rate. FeedConfig::rate is only a number (say 1000 lines/s), and
+  something in the handler's loop has to turn it into "how many lines should I
+  produce now?" That's all the Pacer does.
+
+  - Why not just sleep 1 ms between lines? A sleep per line can't go much faster
+    than the sleep's resolution, about 10–50 µs at best. That caps a source
+    somewhere around 20k–100k lines/s, and less in practice. So the loop wakes
+    every 1 ms and produces the lines owed since the start in one burst: ⌊rate ×
+    elapsed⌋ minus the lines already produced. At 1000/s that's 1 line per
+    tick; at 100k/s it's 100 per tick.
+  - Why a separate class? Only for testing. "Does it really produce 1000 lines
+    per second?" can't be tested without a timing assertion, which the no-sleeps
+    rule forbids. Taken out as pure arithmetic, it can be checked with a small
+    table instead: rate 1000 at 2.5 ms gives 2 lines due.
+
+  So the separate class is a testing choice, not a new concept, and it costs a
+  header and a name in the design. A lighter option does the same job:
+  - Drop the Pacer class and put a free function lines_due(rate, elapsed) (a few
+    lines) next to FeedHandler, with the same small table test. The loop keeps
+    a count of lines produced.
+  - Also drop the "no catch-up after backpressure" rule. After a long block the
+    source would produce a burst to make up the lost time, capped at 512 lines
+    per tick. That's harmless, and it's one rule less to explain.
+
+  Should I make that simplification to §6.4, or keep Pacer as it is?
+
+❯ No I did not mean by class, I meant by logic. I see the logic of pacer now.
+  Lets go ahead and implement it.
+
+● Approved, so I'll implement M6 as designed, with the Pacer kept unchanged.
+  First I'll update the records, then read the queue code and its tests.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● First, the queue gets push_for, sharing one implementation with push.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now the push_for tests, added after the existing full-queue tests.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Next, QuoteGenerator in the new sim area.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now Pacer and FeedHandler.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Next, CMake: add mda_sim, link it into mda_engine, and remove the mda_feed_sim
+  placeholder.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the tests, starting with the generator and the pacer.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I spotted three pacer rows that sit exactly on floating-point boundaries, plus
+  one wrong expectation for the unpaced case. Fixing those before building:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the threaded FeedHandler tests.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● All 261 tests pass under debug. Next, the sanitizer presets and the Clang
+  build.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● clang-tidy reports several issues, including complexity in run(), optional
+  access it can't follow, a deliberate retry after a failed move, and a NaN
+  check plus test complexity; I'm fixing them by restructuring rather than
+  suppressing. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● clang-tidy is clean now. Next, all presets again, plus repeated runs of the
+  threaded tests to catch flakiness.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 261 tests pass under debug, asan, tsan and Clang, with the threaded ones
+  repeated and formatting clean. Next I'm giving the backpressure test a 1 ms
+  poll interval, since the current timing would miss a full-queue push that
+  gives up after one timeout. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Three mutations were found to have gaps, and two didn't build, so I'm
+  rewriting those in a compilable form; the ctest rows also show as "16-byte
+  object", so I'm checking how the earlier tests name theirs. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● The existing tables define an operator<< that prints the row name, and ctest
+  uses that output in its test names. I'll do the same here, then close the gaps
+  the mutation run found.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Rows now show by name. Next, I'll re-run the mutations that were missed or
+  didn't build.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Every gap I could close is closed, and the two surviving mutations are
+  explained in the review log. All sources are restored, and I'm running the
+  final preset check and tidy next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All green: 262 tests under debug, asan, tsan and Clang, with tidy and
+  formatting clean. Now the documentation. First I'll mark §6.4 as decided and
+  apply the section changes listed in §6.4.4.
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now a search for remaining ingest-side TCP wording elsewhere in the docs.
+
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+
+● Docs are updated. Next, the learnings, the DD-22 decision and implementation
+  notes, the M6 review-log section, and prompt #63's response.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● M6 is implemented and every check passes. Nothing is committed yet.
+
+  What was built
+  - push_for, a timed push on the ingest queue, so a feed handler blocked on a
+    full queue still notices it has been asked to stop.
+  - QuoteGenerator, in a new mda_sim library with no threads or input/output: a
+    seeded stream of feed lines for each source, with an invalid-line ratio.
+    Each line is tagged with the rule it breaks.
+  - Pacer and FeedHandler: one thread per source that generates, parses,
+    validates (including V-3 against its own source id), stamps recv_ns and
+    pushes to the queue, paced in 1 ms ticks. It can be asked to stop, and an
+    optional max_lines makes it finish on its own.
+  - Removed: the mda_feed_sim placeholder app. The requirements, roadmap and
+    README are updated as §6.4.4 listed: FR-1 changed, FR-3 struck through as
+    "removed in review".
+
+  Checks
+  - 262 tests pass under debug, asan, tsan and a Clang build, with no warnings.
+  - The threaded tests passed 50 repeated runs under debug and 20 under tsan.
+  - clang-format and clang-tidy are clean.
+  - Mutation check, 13 mutations; results in the table in §6.4.6:
+    - Two passed every planned test: dropping a quote when a push times out, and
+      removing the generator's pull back towards the base price. I added a test
+      for each, and both are now caught.
+    - Two are still not caught: removing the 512-lines-per-tick cap (nothing a
+      test can see changes) and the guard that keeps timestamps increasing (it
+      can't be triggered without a fake clock).
+
+  Decisions for you
+  - One test sleeps for 50 ms (BlockedQuoteSurvivesPushTimeouts). You asked for
+    no sleeps for correctness, and this one isn't: a correct handler passes
+    however long the sleep is, even zero. It only gives the drop-on-timeout bug
+    time to show, and no other test catches that bug. If you'd rather have no
+    sleeps at all, I can remove the test and record that mutation as uncaught.
+  - CLAUDE.md still lists net as a code area. It stays empty until M7 decides
+    about the TCP publisher; I didn't edit CLAUDE.md.
+
+  Records
+  - DD-22 now holds the Q1–Q8 decisions and the changes made during
+    implementation.
+  - The review log has an M6 section, and 11 learnings were added.
+  - Prompts #57–#63 are logged. They go into the M6 docs(ai-usage) commit.
+
+  Proposed commits, each one building on its own:
+  1. docs: the design for simulated sources (requirements §6.4 and the section
+     changes from DD-22).
+  2. feat(queue): add BoundedMpscQueue::push_for.
+  3. feat(sim): add QuoteGenerator and the mda_sim library.
+  4. feat(engine): add Pacer and FeedHandler.
+  5. build: remove the mda_feed_sim placeholder.
+  6. test: tests for push_for, the generator, the pacer and the feed handler.
+  7. docs: learnings, roadmap, README and time log for M6. I'll measure the AI
+     time and total time when you approve.
+  8. docs(ai-usage): record M6.
+
+  Should I commit M6 as these eight commits? I won't tag or push without asking.
+
+❯ <ide_opened_file>The user opened the file
+  <repo>/include/mda/engine/pacer.hpp in the
+  IDE. This may or may not be related to the current task.</ide_opened_file>
+
+❯ How we can reduce the complexity for quote generation. I need a managable
+  application which can be reviewed and analyzed easily.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Quote generation is about 540 lines of code and 750 lines of tests today. Most
+  of the complexity comes from four choices I made, and none of them is needed
+  by the brief or by your request. Below are the four, with what each costs and
+  the simpler replacement.
+
+  #: S1
+  Current choice: Pacer with 1 ms ticks: lines are owed since the start, made
+    in bursts of at most 512, with no catch-up after a backpressure wait
+  What it costs: The Pacer class (54 lines), its table test (92 lines), the
+    per-tick Tally and the catch-up rule in FeedHandler
+  Simpler replacement: Sleep 1 s / rate after each line (rate 0 = no sleep).
+    Require rate ≥ 10 lines/s, so no sleep exceeds 100 ms and stop is still
+    seen within 100 ms.
+  What we lose: No rate above about 20–50k lines/s per source; NFR-5's 100k/s
+    goal would need several sources or --rate 0. No exact average rate under
+    load.
+  ────────────────────────────────────────
+  #: S2
+  Current choice: Random walk with mean reversion: per-instrument state, tick
+    size, a pull back towards the base
+  What it costs: The Walk state and step logic; the 1 000 000-line "near base"
+    test
+  Simpler replacement: Noise around a fixed price: mid = base × (1 + 0.001·u)
+    with no state, and a spread of 1–5 ticks. Sources stay close by
+    construction.
+  What we lose: Prices don't trend; each quote is independent. For an
+    aggregator that only compares prices, that changes nothing.
+  ────────────────────────────────────────
+  #: S3
+  Current choice: Eight invalid kinds (three for V-1: field count, bad number,
+    overlong)
+  What it costs: Three V-1 variants and the test that tells them apart by
+    their text
+  Simpler replacement: Six kinds, one per rule V-1…V-6. V-1 = a missing field.
+    Bad numbers and overlong lines stay covered by the M2 parser tests.
+  What we lose: The running pipeline never sees an overlong line or a
+    malformed number.
+  ────────────────────────────────────────
+  #: S4
+  Current choice: Stats added once per tick through a Tally, plus
+    make_lines/handle_line/add_to_stats (split out for clang-tidy)
+  What it costs: Three helpers and a struct
+  Simpler replacement: One handle_line per line, adding to Stats directly.
+    That's one atomic fetch_add per line, which DD-21 Q2 already judged cheap
+    at these rates.
+  What we lose: A few contended atomic adds per line instead of one per tick.
+    Not measurable at these rates.
+
+  What I would keep:
+  - The seed for each source and the tag on each line. They're what makes the
+    tests exact: a second generator with the same seed tells the test exactly
+    how many lines Stats must count per rule.
+  - push_for. Without it, stop() and the destructor can hang on a full queue.
+  - The hand-made random-number mapping. It's two lines, and it keeps a seed's
+    stream the same under GCC and Clang.
+  - max_lines. It lets a test run a fixed number of lines and check exact
+    counts.
+
+  With all four, the feed-handler loop becomes:
+  while not stop and (max_lines == 0 or lines < max_lines):
+    handle_line(generator.next(next_ts()))     # parse, validate, count, stamp,
+  push_for
+    ++lines
+    if rate > 0: sleep_for(1s / rate)
+  I estimate the code drops from about 540 to about 250 lines and the tests from
+  about 750 to about 450. The generator becomes one short next() with a switch
+  over six kinds.
+
+  My recommendation: apply all four. Together they remove the parts that took
+  the most explaining in review (the Pacer, the catch-up rule and the walk), and
+  none of them affects a requirement. The only noticeable cost is S1's ceiling
+  on per-source speed, and that rate only matters for the benchmark extension
+  (M11), which is optional.
+
+  The current version is uncommitted. As with the TCP draft, I'd replace it and
+  record the change in DD-22 and the review log rather than commit it first.
+
+  Should I apply all four simplifications (S1–S4) to the M6 design and code?
+
+❯ Lets drop pacer for now.
+  Yes create random prices in simplest way. that is base +/- random offset.
+  Create a input array of 8 invalid strings and randomly send one of them.
+  Yes simplest way for stats for now.
+
+● Your four decisions, as I read them:
+  - Pacer: remove pacing entirely, so there's no rate option for now and every
+    source runs flat out, held back only by the full queue. A plain sleep after
+    each line can come back later in two lines if you want a rate.
+  - Prices: a base price plus or minus a random offset.
+  - Invalid lines: a fixed array of eight invalid lines, one of which is sent at
+    random.
+  - Stats: updated after each line.
+
+  I'll log the decisions, then rewrite the generator and the feed handler.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the feed handler, without the pacer or the per-tick tally.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Debug passes with 253 tests (the Pacer table and the pacing test are gone).
+  Now tidy, the sanitizers, Clang, repeated runs and the key mutations again.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The format check complained about the deleted Pacer files, so it never
+  finished. I'll re-run it and see where those paths come from.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Formatting is clean. The Pacer files still appear in git's index, though I
+  never staged them, so I'll look at the index.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The new files are marked intent-to-add (" A"), which I didn't do, so the IDE
+  likely did. I'm removing just the two index entries for the deleted Pacer
+  files, since those files are already gone. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Next, the mutations again on the simplified code.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Every mutation is caught except the clock-step-back guard, which needs a fake
+  clock to test. Next I'll bring §6.4 and the other docs in line with the
+  simplified design, starting with the current §6.4. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'll rewrite §6.4 in full so it matches the code and reads simply. The
+  decisions that changed stay visible: struck through and marked "changed in
+  review".
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Next, DD-22 gets the simplification decision, and the review log and prompt
+  log are brought up to date.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I've made all four simplifications. Nothing is committed yet.
+
+  What changed
+  - Pacing: I read "drop pacer for now" as no pacing at all. There's no rate
+    option, so each source runs as fast as the queue takes its lines. The Pacer
+    class and its tests are deleted. If you want a rate back later, it's one
+    sleep per line.
+  - Prices: base price ± a random offset of up to 0.1%, with a fixed spread so
+    the bid is always below the offer. Nothing carries over from one line to the
+    next.
+  - Invalid lines: a fixed array of eight strings in
+    src/sim/quote_generator.cpp, one sent at random. There are three for V-1 and
+    one each for V-2 to V-6. {src} is replaced by the source's own id, so each
+    line breaks exactly the rule it's tagged with. The spoofing line (V-3) uses
+    the fixed id SPOOF, so the generator rejects that as a source id. Lines over
+    256 bytes are no longer generated; the M2 parser tests already cover that
+    limit.
+  - Stats: added after each line. The feed-handler loop in
+    src/engine/feed_handler.cpp is now a few lines: generate, handle the line,
+    count.
+
+  Size: the code went from about 540 to 379 lines and the tests from about 750
+  to about 610. My estimate of about 250 lines was too low, because comments,
+  the interfaces and push_for stay.
+
+  Checks:
+  - 253 tests pass under debug, asan, tsan and Clang. The threaded tests passed
+    50 repeated runs under debug and 20 under tsan.
+  - clang-format and clang-tidy are clean.
+  - I re-ran 13 mutations on the simplified code and 12 are caught. The one that
+    isn't is the guard against a system clock that steps back, which can't be
+    triggered without a fake clock.
+
+  Docs and records:
+  - §6.4 is rewritten to match the code, with a table of the eight invalid
+    lines. Q3 (pacing) is struck through and marked "changed in review".
+  - §4, §9, §10 (no --rate) and §11, the roadmap and three learnings are
+    updated.
+  - DD-22 records your four answers word for word.
+  - Prompts #64 and #65 are logged, and the review log covers the
+    simplification.
+
+  Two things to know:
+  - The suite still has one sleep, in BlockedQuoteSurvivesPushTimeouts. A
+    correct handler passes whatever the sleep's length; the sleep only gives a
+    drop-on-timeout bug time to show.
+  - Your IDE had marked the new files intent-to-add in git. I removed only the
+    deleted Pacer entries from the index.
+
+  Proposed commits, each one building on its own:
+  1. docs: the M6 design (requirements §6.4 and the section changes from DD-22).
+  2. feat(queue): add push_for.
+  3. feat(sim): add QuoteGenerator and the mda_sim library.
+  4. feat(engine): add FeedHandler.
+  5. build: remove the mda_feed_sim placeholder.
+  6. test: tests for push_for, the generator and the feed handler.
+  7. docs: learnings, roadmap, README and time log for M6. I'll measure the AI
+     time and total time when you approve.
+  8. docs(ai-usage): record M6.
+
+  Should I commit M6 as these eight commits? I won't tag or push without asking.
+
+❯ <ide_selection>The user selected the lines 55 to 55 from
+  <repo>/src/engine/feed_handler.cpp:
+  push_until_stopped
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ In FeedHandler.cpp::FeedHandler::push_until_stopped(Quote&& quote)
+
+  we have void FeedHandler::stop()
+
+  and in push_until_stopped, it checks for if out_ queue is closed.
+
+  Which happens first or FeedHandler::stop() is given but not used in code?
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● stop() happens first. In a correct shutdown the kClosed branch is never
+  reached; it's a safety net.
+
+  Who calls stop() today. No application code yet. Application arrives in M8,
+  and mda_aggregator.cpp is still a placeholder. Right now stop() is called from
+  two places:
+  - the destructor, ~FeedHandler() (feed_handler.cpp:33), so a running thread is
+    always joined;
+  - the tests.
+
+  The order in M8 (requirements §7):
+  1. main calls request_stop() on every feed handler, then stop() on each, which
+     joins its thread.
+  2. Only then is the ingest queue closed, by Aggregator::stop().
+  3. The aggregator drains what is left and exits.
+
+  So by the time the queue closes, no feed handler thread is running, and none
+  of them can see kClosed.
+
+  How stop() reaches a push blocked on a full queue. stop() sets stop_ through
+  request_stop() (feed_handler.cpp:49), then joins. Meanwhile, the handler is
+  inside push_for, waiting at most poll_interval (100 ms). Then either:
+  - the aggregator pops and makes space (the normal §7 case): kPushed, the quote
+    is accepted, and the loop in run() sees stop_ before the next line;
+  - nothing drains the queue: kTimeout, and the if (stop_) check drops the quote
+    and returns. That quote was never accepted, so nothing accepted is lost.
+
+  Why the kClosed branch exists. It covers a queue closed while handlers are
+  still running, which only a shutdown-order bug would cause. An example is the
+  aggregator being stopped first while Application unwinds after an error.
+  Without the branch, the handler would keep calling push_for on a closed queue,
+  and every call would fail at once. The branch calls request_stop(), so the
+  thread ends cleanly and a later stop() just joins it. ClosedQueueStopsHandler
+  tests this.
+
+  Should I add a sentence to the kClosed branch's comment saying that, under the
+  §7 order, it's only reached if the queue was closed out of order? Otherwise
+  the M6 commit plan from my last message is still waiting for your approval.
+
+❯ yes add the comment and commit M6
+
+● I'll add the comment first, then measure M6's times from the session file.
+
+● Update(src/engine/feed_handler.cpp)
+  ⎿  Added 4 lines, removed 1 line
+      60      case PushStatus::kPushed:
+      61        return true;
+      62      case PushStatus::kClosed:
+      63 -      request_stop(); // Closed under us (§7 closes it only aft
+         -er joining us): nothing to do.                                 
+      63 +      // Safety net. In the §7 order main stops and joins every
+         + feed handler before the ingest                                
+      64 +      // queue is closed, so this is reached only if the queue 
+         +was closed out of order (e.g.                                  
+      65 +      // while unwinding after an error). Stop cleanly instead 
+         +of retrying a closed queue.                                    
+      66 +      request_stop();                                          
+      67        return false;
+      68      case PushStatus::kTimeout:
+      69        if (stop_.load()) {
+  Ran 1 shell command (ctrl+o to expand)
+
+● The #60 turn includes the roughly 7 minutes you spent answering my four
+  questions. I'll measure that wait so it can be subtracted from the AI time.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The wait took 7 minutes 7 seconds, which I'll subtract from the AI time. I'm
+  unstaging the deletion so it gets its own commit, then saving the final
+  src/CMakeLists.txt to stage in two steps. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Commits 1–6: the design, then the code and tests.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Before the docs commits, I'll check that each new code commit builds and
+  passes its tests on its own, in a temporary worktree.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Every commit builds and passes. Now the time-log row. This turn is still
+  running, so I'll measure it up to now.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● M6 is committed as eight commits, and the working tree is clean:
+
+  ┌─────────────────────┬───────────────────────────────────────────────────┐
+  │       Commit        │                       What                        │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ 96d79b1 docs        │ M6 design, requirements §6.4, and the section     │
+  │                     │ changes from DD-22                                │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ 31b2b37 feat(queue) │ BoundedMpscQueue::push_for                        │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ 633280d feat(sim)   │ QuoteGenerator and the mda_sim library            │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ 8e69089             │ FeedHandler, including the new comment on the     │
+  │ feat(engine)        │ kClosed branch                                    │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ 436f942 build       │ removes the mda_feed_sim placeholder              │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ f2495ff test        │ push_for, generator and feed-handler tests        │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ c2ade2d docs        │ learnings, roadmap, README, time log              │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ 9c2f847             │ prompts #57–#67, DD-22, the M6 review log         │
+  │ docs(ai-usage)      │                                                   │
+  └─────────────────────┴───────────────────────────────────────────────────┘
+
+  I built and tested each code commit on its own in a temporary worktree: the
+  first four pass the 213 existing tests, and the test commit passes all 253.
+
+  Time (DD-19):
+  - AI time: about 42 minutes, 11 for design and 31 for implementation and the
+    simplification. I left out the 7 minutes you spent answering my four
+    questions, since that was your time. This last turn is only measured up to
+    the time-log commit.
+  - Total time: 4 h 52 min, from 17:39:50 to 22:31:37 UTC.
+  - The project total is now about 17.3 hours.
+
+  Do you want me to tag m6 and push main and the tag?
+
+❯ yes tag m6 and push
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'll log this prompt as #68. Like #54 in M5, it stays uncommitted until the
+  session-6 transcript commit.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I tagged m6 on commit 9c2f847 and pushed main and the tag. main is now level
+  with origin/main.
+
+  This prompt is logged as #68. Like #54 in M5, that entry stays uncommitted
+  until it goes in with the session-6 transcript.
+
+  To finish the session:
+  1. Run /export and save it to ai-usage/transcripts/session-06.txt.
+  2. I'll check the file for personal data and confirm that prompts #57–#68 all
+     appear in the prompt log.
+  3. Then I'll commit it.

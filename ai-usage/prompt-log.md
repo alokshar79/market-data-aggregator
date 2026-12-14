@@ -525,3 +525,21 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** added a comment to the `kClosed` branch of `push_until_stopped`: in the §7 order main stops and joins every feed handler before the queue is closed, so the branch is a safety net for a queue closed out of order. Measured M6 from the session file: AI time about 42 min (design 11 min, implementation and simplification 31 min; the 7 min the user spent answering the AI's questions in #60–#61 is excluded), total 4 h 52 min (17:39:50 → 22:31:37 UTC). Committed M6 as eight commits: the §6.4 design, `push_for`, `QuoteGenerator` and `mda_sim`, `FeedHandler`, removing `mda_feed_sim`, tests, learnings/roadmap/README/time log, and this AI-usage record. Each code commit was built and tested on its own in a temporary worktree. No tag and no push.
 **Outcome:** accepted.
+
+### #68 — 2026-12-14 — Tag m6 and push
+> yes tag m6 and push
+
+**AI response:** tagged `m6` on `9c2f847` and pushed `main` and the tag. This entry is not committed yet; it goes in with the session-6 transcript.
+**Outcome:** accepted.
+
+### #69 — 2026-12-14 — Transcript exported; starter prompt for M7
+> exported into ai-usage/transcripts/session-06.txt. give me prompt for M7.
+
+**AI response:** checked `session-06.txt`. It had the local home-directory path twice (in IDE notices); both were replaced with `<repo>/`. No emails, account or organization ids, or names. Prompts #57–#68 are all present. This prompt came after the export, so only this log records it. Gave a starter prompt for M7 (session 7) that asks first for the publisher decision left open in DD-22 (TCP or in-process), then for the design in the requirements doc before code, keeping it simple to review. Asked whether to commit and push the transcript with entries #68 and #69.
+**Outcome:** accepted.
+
+### #70 — 2026-12-14 — Commit the session-6 transcript and push
+> yes commit the transcript and push
+
+**AI response:** committed `ai-usage/transcripts/session-06.txt` (two local paths replaced with `<repo>/`, no other personal data) together with prompt-log entries #68 to #70, and pushed `main`. This exchange came after the export, so only this log records it.
+**Outcome:** accepted. This is the last prompt of session 6.
