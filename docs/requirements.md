@@ -194,6 +194,200 @@ The aggregator owns a **pending-publish queue**: a FIFO of instruments (`std::de
 
 Example: the ring is full. Updates arrive in this order: EURUSD(seq 7), GBPUSD(seq 3), EURUSD(seq 8). The pending queue then holds [EURUSD→8, GBPUSD→3]. When space frees, the ring receives EURUSD seq 8, then GBPUSD seq 3. EURUSD seq 7 was conflated away.
 
+### 6.2 Queue design (M4, decided in review: DD-20)
+
+Both queues are header-only templates in `include/mda/queue/`, namespace `mda`. They know nothing about quotes, do no I/O and start no threads (NFR-6). The open points in §6.2.3 were decided in review before any code was written: every recommendation was accepted (DD-20).
+
+#### 6.2.1 `BoundedMpscQueue<T>` (ingest)
+
+```cpp
+enum class PopStatus { kItems, kTimeout, kClosed };
+
+template <class T> class BoundedMpscQueue {
+public:
+  explicit BoundedMpscQueue(std::size_t capacity);   // throws std::invalid_argument if 0
+  // Not copyable, not movable (threads hold references to it).
+
+  bool push(T&& item);          // blocks while full; false if closed (item not moved from)
+  PopStatus pop_batch(std::vector<T>& out, std::size_t max);                 // blocks while empty
+  PopStatus pop_batch_for(std::vector<T>& out, std::size_t max,
+                          std::chrono::nanoseconds timeout);                  // waits at most timeout
+  void close();                 // idempotent; wakes every waiting producer and the consumer
+
+  std::size_t capacity() const noexcept;
+  std::size_t waiting_producers() const;   // threads blocked in push (see tests, §6.2.4)
+  bool consumer_waiting() const;           // consumer blocked in pop_batch[_for]
+
+private:
+  mutable std::mutex mutex_;
+  std::condition_variable not_empty_;      // consumer waits here
+  std::condition_variable not_full_;       // producers wait here
+  std::deque<T> items_;                    // size() <= capacity_
+  const std::size_t capacity_;
+  bool closed_ = false;
+  std::size_t waiting_producers_ = 0;
+  bool consumer_waiting_ = false;
+};
+```
+
+Pseudocode (every field above is guarded by `mutex_`):
+
+```
+push(item):
+  lock
+  if items_.size() == capacity_ and not closed_:
+    ++waiting_producers_
+    not_full_.wait(lock, until: items_.size() < capacity_ or closed_)
+    --waiting_producers_
+  if closed_: return false                 # item untouched; the caller still owns it
+  items_.push_back(move(item))
+  unlock
+  not_empty_.notify_one()                  # only one consumer, so notify_one is enough
+  return true
+
+pop_batch(out, max)            = pop_impl(out, max, deadline = none)
+pop_batch_for(out, max, t)     = pop_impl(out, max, deadline = steady_clock::now() + t)
+
+pop_impl(out, max, deadline):
+  out.clear()                              # keeps capacity: no allocation in steady state
+  lock
+  if items_.empty() and not closed_:
+    consumer_waiting_ = true
+    wait on not_empty_ until (not items_.empty() or closed_), or the deadline passes
+    consumer_waiting_ = false
+  if items_.empty():
+    return closed_ ? kClosed : kTimeout
+  was_full = (items_.size() == capacity_)
+  move min(max, items_.size()) items from the front of items_ into out
+  unlock
+  if was_full: not_full_.notify_all()      # k slots freed can unblock up to k producers
+  return kItems
+
+close():
+  lock; closed_ = true; unlock
+  not_full_.notify_all()                   # blocked producers return false
+  not_empty_.notify_all()                  # consumer drains what is left, then sees kClosed
+```
+
+Semantics:
+- **Never drops:** `push` either enqueues (true) or reports closed (false). It never discards an item silently.
+- **Drain after close:** after `close()`, `pop_batch` keeps returning `kItems` until the queue is empty, then `kClosed` on every call. Close does not discard anything already accepted (FR-14).
+- **Waits use predicates**, so spurious wake-ups are harmless. The timed wait uses `steady_clock`.
+- **Notifications are sent after unlocking**, so the woken thread does not immediately block on the mutex. This is safe because the queue outlives every thread that uses it (§4, Ownership).
+- **FIFO:** items come out in the order the pushes acquired the mutex. Items from one producer keep their order.
+
+How the aggregator will use it (M5):
+```
+loop:
+  status = pending.empty() ? q.pop_batch(batch, 512) : q.pop_batch_for(batch, 512, 1ms)
+  flush pending; process batch; flush pending
+  if status == kClosed: break              # then flush pending until empty, set done (§7)
+```
+
+#### 6.2.2 `SpscRing<T>` (publish)
+
+```cpp
+template <class T> class SpscRing {
+public:
+  explicit SpscRing(std::size_t capacity);  // throws std::invalid_argument unless a power of two >= 1
+
+  bool try_push(T& item);       // producer only; moves from item ONLY when it returns true
+  bool try_pop(T& out);         // consumer only; false if empty
+  void close() noexcept;        // producer only, after its last push
+  bool closed() const noexcept; // consumer: acquire; see "Termination" below
+  std::size_t capacity() const noexcept;
+
+private:
+  static constexpr std::size_t kCacheLine = 64;
+  const std::size_t mask_;                         // capacity - 1
+  std::vector<T> slots_;                           // capacity slots, never resized (Q5)
+  alignas(kCacheLine) std::atomic<std::size_t> tail_{0};   // written by producer
+  alignas(kCacheLine) std::size_t head_cache_ = 0;          // producer's copy of head_
+  alignas(kCacheLine) std::atomic<std::size_t> head_{0};   // written by consumer
+  alignas(kCacheLine) std::size_t tail_cache_ = 0;          // consumer's copy of tail_
+  alignas(kCacheLine) std::atomic<bool> closed_{false};
+};
+```
+
+`head_` and `tail_` are **free-running counters** (never masked). The slot is `index & mask_`. The ring holds `tail - head` items, so it is empty when `tail == head` and full when `tail - head == capacity`. Every slot is usable (no wasted slot). Unsigned subtraction stays correct when the counters wrap, because the capacity is a power of two.
+
+Pseudocode:
+
+```
+try_push(item):                                    # producer thread
+  t = tail_.load(relaxed)                          # only the producer writes tail_
+  if t - head_cache_ == capacity:
+    head_cache_ = head_.load(acquire)              # consumer may have freed slots
+    if t - head_cache_ == capacity: return false   # full: item untouched
+  slots_[t & mask_] = move(item)
+  tail_.store(t + 1, release)                      # publishes the slot write
+  return true
+
+try_pop(out):                                      # consumer thread
+  h = head_.load(relaxed)                          # only the consumer writes head_
+  if h == tail_cache_:
+    tail_cache_ = tail_.load(acquire)              # sees the slot written before tail_ moved
+    if h == tail_cache_: return false              # empty
+  out = move(slots_[h & mask_])
+  head_.store(h + 1, release)                      # slot may now be reused by the producer
+  return true
+
+close():  closed_.store(true, release)
+closed(): return closed_.load(acquire)
+```
+
+Why it is correct:
+- **Slot hand-over:** the producer writes the slot, then `tail_.store(release)`. The consumer's `tail_.load(acquire)` that sees the new tail also sees the slot. The reverse holds for `head_`: the consumer finishes moving out of the slot before `head_.store(release)`, so the producer never overwrites a slot that is still being read.
+- **Cached indices:** each side re-reads the other side's index only when its cached copy says full or empty. In the common case `try_push` and `try_pop` touch only their own cache lines.
+- **Padding:** `tail_`, `head_` and the caches are on separate cache lines to avoid false sharing between the two threads. 64 bytes is used instead of `std::hardware_destructive_interference_size`, which GCC warns about in headers (`-Winterference-size`) and older libc++ lacks.
+- **Requirements on T:** default-constructible and move-assignable (slots are pre-built), and not `bool` (`std::vector<bool>` packs slots into shared bytes; a `static_assert` rejects it). `BestQuoteUpdate` qualifies. A moved-from slot keeps its string capacity, so reuse allocates less.
+- **The contract from M3 (`PendingPublishQueue`)** is met: `try_push(T&)` moves only on success, so the aggregator passes `[&](BestQuoteUpdate& u) { return ring.try_push(u); }`.
+
+**Termination (publisher side, §7):** the producer calls `close()` after its last `try_push`. The consumer must read `closed()` **before** its final emptiness check:
+```
+loop:
+  c = ring.closed()                 # acquire: every push before close() is now visible
+  drained = drain ring with try_pop
+  if c and drained == 0: break      # nothing can arrive after close()
+```
+Reading `closed()` after an empty `try_pop` would race: the producer could push and close between the two reads, and the last item would be lost.
+
+#### 6.2.3 Open questions (decided in review: all recommendations accepted, DD-20)
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| Q1 | How does `pop_batch` report "timed out" versus "closed"? | (a) `PopStatus` enum `{kItems, kTimeout, kClosed}`; (b) return the count, with a separate `closed()` query; (c) `std::optional<std::size_t>` | **(a).** The three outcomes are distinct and the aggregator acts differently on each. With (b) the caller needs a second locked call to tell timeout from closed. |
+| Q2 | One `pop_batch` with an optional timeout, or two functions? | (a) `pop_batch(out, max)` and `pop_batch_for(out, max, timeout)`; (b) one function with `std::optional<nanoseconds>` | **(a).** Mirrors `wait` / `wait_for` in the standard library; the blocking call cannot return `kTimeout`. |
+| Q3 | What does a producer blocked in `push` get when `close()` is called? | (a) it wakes and returns false, item not enqueued; (b) it stays blocked until there is space, then enqueues | **(a).** Otherwise a producer can stay blocked forever if the consumer has already stopped. In our shutdown order (§7) the feed handlers are joined before `close()`, so no accepted update is lost. |
+| Q4 | Where does the publisher's `done` flag live? | (a) in the ring (`close()`/`closed()`), tested in M4; (b) a separate `std::atomic<bool>` in the engine (M5) | **(a).** It is part of the hand-over protocol between the two threads, and the ordering rule above is easier to get wrong than to test in M4. It mirrors the MPSC `close()`. |
+| Q5 | Ring storage | (a) `std::unique_ptr<T[]>` of default-constructed slots; (b) raw aligned storage with placement new and manual destruction | **(a).** No manual lifetime management and no raw `new`/`delete`. The cost is that T must be default-constructible, which holds for our element types. *Implementation note:* clang-tidy flags `T[]` as a C-style array, so the slots are a `std::vector<T>` built once and never resized. Same idea (pre-built slots, no manual lifetime); `bool` is ruled out by a `static_assert`. |
+| Q6 | Cached opposite index in the ring | (a) include `head_cache_`/`tail_cache_`; (b) plain head/tail only | **(a).** About six lines more, and it removes most cross-core cache-line traffic. The correctness argument is the same. |
+| Q7 | Wait counters (`waiting_producers()`, `consumer_waiting()`) in the MPSC public interface | (a) keep them, documented as observability (usable later for a "producer blocked" stat); (b) test-only hook (friend class or `#ifdef`); (c) no hook, tests rely on sleeps | **(a).** They make the blocking tests deterministic (§6.2.4) at the cost of one increment on the already-slow blocking path. (c) is flaky and is ruled out by the brief for this milestone. |
+| Q8 | MPSC storage | (a) `std::deque<T>` bounded by a count; (b) pre-allocated ring of `T` | **(a).** Simplest; `Quote` holds strings, so per-item allocation happens anyway. (b) is a later optimisation behind the same interface. |
+| Q9 | Zero or non-power-of-two capacity | (a) throw `std::invalid_argument` from the constructor; (b) round up to the next power of two | **(a).** Fail fast. The CLI (FR-15) validates the value before constructing the queue, so the user gets a clear message. |
+
+#### 6.2.4 Tests (`tests/unit/queue/`)
+
+**How a test shows that a thread is blocked, without sleeps** (`all_block_until_woken` in `tests/unit/queue/thread_helpers.hpp`). The test starts the thread, then spins (with `std::this_thread::yield()`) until `waiting_producers() == 1` or `consumer_waiting()` is true. Those counters change under the mutex right before `wait`, and `wait` releases the mutex atomically, so once the test sees them the thread is inside `wait` and its predicate is false. The test then checks that the thread has not finished (an `std::atomic<bool>` it sets on return). That is a fact, not a timing guess: the thread cannot return until the test changes the queue. Spurious wake-ups re-check the predicate and wait again. The test then pushes, pops or closes, joins the thread and checks the result. No test waits on a sleep for correctness; a spin has no fixed timeout, and ctest's 120 s timeout catches a hang.
+
+`BoundedMpscQueue` (named rows):
+- **Single-threaded table** (each row is a named sequence of push / pop_batch / pop_batch_for(0) / close steps with the expected result per step): FIFO order; `max` limits the batch; `out` is cleared first; `pop_batch_for` with zero timeout on an empty open queue returns `kTimeout`; push after close returns false and the item is not moved from; drain after close (`kItems` until empty, then `kClosed` on every later call); `close()` twice; capacity 1.
+- Constructor with capacity 0 throws.
+- **Blocking when empty:** `ConsumerBlocksWhenEmpty_WokenByPush` (`kItems` with that item); `ConsumerBlocksWhenEmpty_WokenByClose` (`kClosed`); `TimedPopWokenByPushBeforeDeadline` (10 s timeout, returns `kItems` long before it).
+- **Blocking when full:** `ProducerBlocksWhenFull_WokenByPop` (its item is enqueued after the popped ones); `ProducerBlocksWhenFull_WokenByClose` (returns false, item not enqueued); `OnePopBatchWakesAllBlockedProducers` (capacity 4, four blocked producers, one `pop_batch(4)`: all four complete, which checks `notify_all`).
+- **N-producer stress:** 4 producers × 50 000 items, capacity 64 so producers block often. Each item is `(producer, i)`. The consumer checks that each producer's `i` is strictly increasing with no gaps and that the total is exact. Close after joining the producers, then drain.
+
+`SpscRing` (named rows):
+- **Constructor table:** 0, 3, 6 throw; 1, 2, 1024 accepted and `capacity()` matches.
+- **Full/empty:** `try_pop` on empty is false and leaves the output unchanged; fill to capacity; `try_push` on full returns false **and leaves the item unchanged** (a long `std::string` that would be empty if moved from); one pop makes room for exactly one push.
+- **Wrap-around (table):** capacities 1, 4, 4, 8 with batches 1, 3, 4, 5, for 1000 push-then-pop laps each, so the counters pass many multiples of the capacity. Order is checked every lap, a full ring must refuse a push, and the ring must be empty after each lap.
+- **1×1 ordering stress:** 1 000 000 sequential `uint64_t` through a ring of capacity 16 (often full and often empty); the consumer checks each value equals the expected next one. A second, smaller run with a `std::string` payload checks non-trivial moves under TSAN.
+- **Termination:** the producer pushes N items and calls `close()`; the consumer uses the loop from §6.2.2 and must receive all N.
+
+All of these run under the `debug`, `asan` and `tsan` presets.
+
+**CMake:** a new `mda_queue` INTERFACE library (include dir plus `Threads::Threads`). `mda_core` does not need it; the tests link it and add `tests/unit/queue/*.cpp` to `mda_tests`. The headers are compiled, warned on (`-Werror`) and clang-tidied through the test translation units, since `HeaderFilterRegex` covers `include/`.
+
 ---
 
 ## 7. Clean shutdown sequence
