@@ -20,9 +20,10 @@ add_library(mda_sim STATIC
 )
 target_link_libraries(mda_sim PUBLIC mda_core PRIVATE mda_warnings)
 
-# The threads (requirements §4, §6.3): only this area combines threads, queues and the core.
+# The threads (requirements §4, §6.3, §6.4): only this area combines threads, queues and the core.
 add_library(mda_engine STATIC
   engine/aggregator.cpp
+  engine/feed_handler.cpp
 )
-target_link_libraries(mda_engine PUBLIC mda_core mda_queue Threads::Threads
+target_link_libraries(mda_engine PUBLIC mda_core mda_queue mda_sim Threads::Threads
                       PRIVATE mda_warnings)
