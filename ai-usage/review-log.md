@@ -215,3 +215,38 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 - **`Stats` mid-run reads** are only safe for conclusions that do not depend on other data, as the counter bug above showed. The M8 printout reads after the joins.
 
 **My review:** before any code, I had the design written into requirements §6.3 (#51) and approved it with all eight recommendations (#52, DD-21). I approved the commit (#53), including the scripted-ring tests and the other changes listed above, without further comments.
+
+## M6: Simulated sources and feed handler
+
+**What the AI produced:**
+- A first design in requirements §6.4 (#57): a simulator process connected over loopback TCP (`Fd`, TCP helpers, `LineFramer`, reconnect with backoff, `FeedSimulator`, `mda_feed_sim`), with twelve open questions. **I dropped it** (#60) because the brief allows sources simulated inside the application. At my request only a short note about it remains (#61, DD-22).
+- A rewritten §6.4, approved with Q1–Q8 (#63), and a first implementation: `QuoteGenerator` (mean-reverting walk, eight generated invalid kinds), `BoundedMpscQueue::push_for`, a `Pacer` (1 ms ticks, no catch-up) and `FeedHandler` (per-tick `Tally`), with 262 passing tests and a mutation run.
+- **I had that implementation simplified before committing** (#64–#65, DD-22): no pacing, prices as base ± a random offset, a fixed array of eight invalid lines, `Stats` updated per line. §6.4 was rewritten to match.
+- Final code: `include/mda/sim/quote_generator.hpp`, `src/sim/quote_generator.cpp` (new `mda_sim` library); `push_for` in `include/mda/queue/bounded_mpsc_queue.hpp`; `include/mda/engine/feed_handler.hpp`, `src/engine/feed_handler.cpp`. `apps/mda_feed_sim.cpp` deleted.
+- Tests: `tests/unit/sim/quote_generator_test.cpp` (same seed, tags checked against the real parser and validator over 100 000 lines, every invalid line occurs, prices within base ± 0.1%, ratio tolerance table, constructor table); `tests/unit/engine/feed_handler_test.cpp` (exact counts per rule against the tags, `recv_ns`, three sources, backpressure, blocked push surviving timeouts, stop while blocked and while running flat out, the §7 order, closed queue, lifecycle); five `push_for` tests.
+- Documentation updates for DD-22 across the requirements, roadmap and README.
+
+**How it was checked:**
+- **Design approved first.** I questioned the TCP helpers (#58), dropped the TCP design (#60), answered four questions (#61), questioned the `Pacer` (#62), and approved the rewritten design (#63). After the first implementation I asked for it to be simplified (#64) and chose the variants (#65).
+- **Builds and tests (simplified code).** debug, asan, tsan and a Clang build: 253 tests pass with no warnings. The feed-handler and `push_for` tests passed 50 repeated runs under debug and 20 under tsan.
+- **Mutation check.** On the first implementation, thirteen mutations; two passed every planned test, and the AI added a test for each (drop on `push_for` timeout → `BlockedQuoteSurvivesPushTimeouts`; no mean reversion → a near-base price check). On the simplified code, thirteen mutations again: twelve caught, listed in requirements §6.4.6.
+- **Static checks.** clang-format and clang-tidy are clean.
+
+**Changes during the milestone (made by the AI itself):**
+- clang-tidy: the optional is checked before use; a `NOLINTNEXTLINE` with its reason for the `push_for` retry (the call moves only on success); test bodies moved into `AssertionResult` helpers.
+- Table rows got an `operator<<` with the row name, after ctest showed raw bytes as test names.
+- The IDE had marked the new files intent-to-add in git's index. After the `Pacer` files were deleted, their entries were removed from the index (`git rm --cached`).
+
+**Changes I required:**
+- **Drop TCP ingestion and the simulator process (#60).** One seeded generator class, used by every source thread, pushing into the MPSC queue.
+- **No large section for the dropped design (#61).** Only a short note that it was dropped for a simpler approach.
+- **Simplify quote generation (#64–#65):** no pacing for now; prices as base ± a random offset; a fixed array of eight invalid strings, one sent at random; the simplest `Stats` updates.
+
+**Open concerns:**
+- **One sleep in the suite** (`BlockedQuoteSurvivesPushTimeouts`, 50 ms). It is not needed for correctness; it only gives a "drop on timeout" bug time to show. On a very slow machine the bug could go unnoticed, but the test cannot fail when the code is correct.
+- **One mutation is not caught:** the guard that keeps timestamps strictly increasing (a stepping system clock cannot be produced without an injected clock).
+- **No pacing:** every source runs flat out, so the ingest queue is usually full and the publish side will conflate heavily. M8 may want a rate again (a sleep per line) for a readable demo.
+- **The publisher's TCP side is undecided** (M7, DD-22). CLAUDE.md still lists `net` as an area; it stays empty until M7 decides.
+- **`stop()` is not safe to call from two threads at once**, as for the aggregator. The §7 order calls it from main only.
+
+**My review:** I reviewed the first §6.4 and dropped its TCP design (#58, #60, #61), questioned the `Pacer` before approving the rewritten design (#62, #63), and had the first implementation simplified for reviewability (#64, #65). Reviewing the simplified code, I asked whether `stop()` or the queue's close comes first in `push_until_stopped` (#66). The AI explained that `stop()` always comes first in the §7 order, so the `kClosed` branch is a safety net, and at my request added a comment saying so. I approved the commit (#67).

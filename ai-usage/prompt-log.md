@@ -421,3 +421,107 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** committed `ai-usage/transcripts/session-05.txt` (no personal data found) together with the correction to #53 and prompt-log entries #54 to #56, and pushed `main`. This exchange came after the export, so only this log records it.
 **Outcome:** accepted. This is the last prompt of session 5.
+
+### #57 — 2026-12-14 — Start session 6 and M6 (network layer, feed handler, simulator); document the design first
+> We're starting session 6 of this assignment. Read CLAUDE.md (and docs/learnings.md, which it imports), then docs/roadmap.md and docs/requirements.md. Check `git log --oneline` and `git tag` to confirm M0–M5 are done. Check the last entry in ai-usage/prompt-log.md: log this prompt as the next number and continue from there. If any prompt-log entries are uncommitted, include them in the M6 docs(ai-usage) commit. Measure AI time and total time for M6 as CLAUDE.md describes (DD-19).
+>
+> Then start M6 (network layer, feed handler, simulator) as described in roadmap §3 and requirements §2.1, §2.2, §4, §5.1 and §7. It connects the sources to the M4 ingest queue (BoundedMpscQueue<Quote>) and fills the Stats ingest counters from M5:
+> - net (no domain knowledge, no threads): an RAII Fd (move-only, closes once), TCP helpers for loopback listen/accept/connect, and a LineFramer that handles partial reads, several lines per read, and lines over 256 bytes (discarded up to the next '\n' and counted as V-1, §5.1).
+> - engine: FeedHandler, one thread per source (FR-1). It connects, polls with a 100 ms timeout so it sees the stop flag, frames and parses each line, validates V-1 to V-6 including V-3 against its configured source id, stamps recv_ns, and pushes to the ingest queue (blocking when full, so backpressure reaches the TCP source). It counts accepted and rejected-per-rule in Stats. On a failed or dropped connection it retries with bounded backoff until stopped (FR-3), and the other sources keep running. stop() sets the flag and joins; the thread is joined in stop() or in the destructor.
+> - sim: a FeedSimulator library (seeded random walk per instrument, configurable rate, instruments and invalid-line ratio) that serves one source per listening port, and the mda_feed_sim binary (§10 CLI). The end-to-end test in M8 reuses the library.
+> - Keep the area rules: core and queue do no I/O and start no threads, net knows nothing about quotes, and only engine combines threads, queues and the network.
+>
+> Tests (table-driven where it fits, named rows as in M2–M5):
+> - LineFramer with no sockets: split lines across reads, several lines in one read, an empty line, a line of exactly 256 bytes and one over it (discarded, counted, and the next line still framed), and data left without '\n' at disconnect.
+> - Fd: closes on destruction and on move-assignment, and a moved-from Fd does not close.
+> - FeedHandler integration tests over loopback against an in-test server: valid lines reach the queue with recv_ns set; each invalid rule is counted and dropped, including V-3 source spoofing; the handler reconnects after the server drops the connection and keeps going; stop() returns promptly while connected, while reconnecting and while blocked on a full ingest queue (say how that case is unblocked under the §7 shutdown order); no leaked fds.
+> - FeedSimulator: the same seed gives the same lines, and the invalid ratio is respected within a tolerance.
+> No sleeps for correctness. Every concurrency test must pass under the tsan preset.
+>
+> Before writing code, write the design into docs/requirements.md (as for M4 in §6.2 and M5 in §6.3): the Fd, TCP helper, LineFramer, FeedHandler and FeedSimulator interfaces; pseudocode for the feed-handler loop including reconnect, backoff and shutdown; which area each class lives in; where the integration tests live (tests/integration, a separate executable?); and the test cases. Raise any behaviour that the requirements leave open as a question with your recommendation (for example the backoff limits, how stop() interrupts a blocking connect or a full-queue push, and whether a partial line at disconnect is dropped or counted). Wait for my approval.
+
+**AI response:** confirmed M0–M5 are tagged (`m0`–`m5`) and the tree is clean; the last log entry was #56, all committed. M6 starts at 17:39:50 UTC (session file). Added §6.4 "Network layer, feed handler and simulator design (M6, draft for review)" to `docs/requirements.md`: the classes and their areas (`Fd`, TCP helpers and `LineFramer` in `net` with no domain types; a new `BoundedMpscQueue::push_for`; `Backoff` and `FeedHandler` in `engine`; `LineGenerator`, `FeedSimulator` and the CLI parser in `sim`); interfaces; framer pseudocode; feed-handler pseudocode for connect, receive, push, reconnect with backoff and stop, with a correctness argument, including how a push blocked on a full queue ends under the §7 order; the simulator's random walk, invalid lines and serving loop; twelve open questions (Q1–Q12) with recommendations; and the test plan (a separate `mda_integration_tests` executable in `tests/integration/`, sentinel lines and wait-for-state instead of sleeps, an fd-count fixture, and a mutation run). No code written; waiting for review.
+**Outcome:** under review (questions from #58).
+
+### #58 — 2026-12-14 — Review §6.4: what is non-blocking in the TCP helpers?
+> Reviewing 6.4. What is non blocking in TCP helpers?
+>
+> CP helpers	net (tcp.hpp/.cpp)	none	Listen on loopback, accept, non-blocking connect, wait for readiness, read, send. All sockets are non-blocking and close-on-exec
+
+**AI response:** explained that every socket is opened in non-blocking mode (`SOCK_NONBLOCK`), so `accept`, `connect`, `recv` and `send` never wait: they return at once with "would block" (`EAGAIN` / `EINPROGRESS`). The only waits are `poll` calls with a timeout (`wait_readable`, `wait_writable`, `finish_connect`), so a thread always comes back to check its stop flag. Went through what each call would do if it blocked: `connect` to an unreachable host waits minutes; `send` waits forever when the reader applies backpressure (the simulator could not stop); `accept` and `recv` can block even after `poll` said ready (a client gone from the backlog, spurious readiness). Offered to reword the table row. No change to the doc yet.
+**Outcome:** abandoned: the TCP ingest design was dropped in #60 before the wording was changed.
+
+### #59 — 2026-12-14 — Drop TCP ingestion (interrupted by the user)
+> Assignment document has mentioned that sources can be simulated within the application. Lets dump this tcp/ip logic totally. Lets have one data generator classes seeded with seed to create different stream. Every consumer thread should use it to create synthetic data and push into MPSC queue.
+>
+> Scope boundaries
+> Sources may be simulated within the application. External network connectivity, databases, graphical interfaces and production
+> deployment infrastructure are not required. Use synthetic data only.
+
+**AI response:** none: the user interrupted the request and sent a revised version (#60).
+**Outcome:** abandoned (replaced by #60).
+
+### #60 — 2026-12-14 — Drop the simulator app and TCP ingestion; generate quotes in-process
+> Assignment document has mentioned that sources can be simulated within the application. Lets dump this simulator app and tcp/ip connections to connect it  totally. Lets have one data generator class seeded with seeds to create different streams. Every consumer thread should use it to create synthetic data and push into MPSC queue.
+>
+> Scope boundaries
+> Sources may be simulated within the application. External network connectivity, databases, graphical interfaces and production
+> deployment infrastructure are not required. Use synthetic data only.
+
+**AI response:** read "every consumer thread" as the per-source feed threads (the producers on the MPSC queue). Asked four questions before redesigning (the publisher's TCP side, generator output, rate, what to do with the uncommitted TCP draft); see #61 and DD-22.
+**Outcome:** accepted: the TCP ingest design is dropped (DD-22).
+
+### #61 — 2026-12-14 — Answers to the four questions on the in-process redesign
+The AI asked four questions with options (recorded word for word in DD-22). The answers, word for word:
+> Publisher: "Decide later at M7"
+> Generator output: "Text lines, then parse (Recommended)"
+> Rate: "Configurable rate, 0 = max (Recommended)"
+> Old draft: "Do not add big section about it. As we are discarding it just add brief section and mention it has been dropped and used simpler apporach to keep complexity low."
+
+**AI response:** replaced §6.4 with "Simulated sources and feed handler design (M6, draft for review)". The dropped TCP approach is a one-paragraph note. New design: `QuoteGenerator` (`sim`, no threads or I/O; seeded, tagged lines in the §5.1 format; mean-reverting random walk; eight invalid kinds); `BoundedMpscQueue::push_for`; `Pacer` and `FeedHandler` in `engine` (generate, parse, validate, stamp `recv_ns`, push; 1 ms pacing ticks; `max_lines`; `request_stop()`). Includes pseudocode with a correctness argument for the full-queue shutdown case under §7, a table of the requirement and roadmap changes to apply on approval (FR-1 changed, FR-3 removed, `mda_feed_sim` deleted, among others), open questions Q1–Q8, and tests (all in `mda_tests`; no sockets). Recorded DD-22. No code written; waiting for review.
+**Outcome:** accepted: the design and Q1–Q8 were approved unchanged in #63.
+
+### #62 — 2026-12-14 — Review §6.4: why a Pacer when the rate is configurable?
+> whats the use of pacer while we have configurable rate feedhandlers to tune rate at source?
+
+**AI response:** explained that `Pacer` is not a second rate control: it is the code that carries out the configured rate. It turns `rate` and the elapsed time into "how many lines are due now", so the handler can produce them in 1 ms bursts. It was a separate class only so that this arithmetic could be table-tested without timing. Offered to fold it into `FeedHandler` as one small free function, `lines_due(rate, elapsed)`, still unit-tested, and to drop the "no catch-up after backpressure" rule.
+**Outcome:** accepted as an explanation; `Pacer` kept as designed (#63).
+
+### #63 — 2026-12-14 — Pacer kept; approve the design and implement M6
+> No I did not mean by class, I meant by logic. I see the logic of pacer now. Lets go ahead and implement it.
+
+**AI response:** implemented M6 as designed, with the `Pacer` kept. Marked §6.4 decided in review and applied the §6.4.4 changes (FR-1 changed, FR-3 removed, §1, §4, §5.1, §6, §7, §8, §9–§12, the roadmap and the README); deleted `apps/mda_feed_sim.cpp`. Added `push_for`, `QuoteGenerator` (`mda_sim`), `Pacer` and `FeedHandler`, and their tests. A thirteen-mutation run found two gaps (drop on push timeout, no mean reversion); the AI added a test for each. One of them, `BlockedQuoteSurvivesPushTimeouts`, has the suite's only sleep (50 ms, not for correctness), which was flagged. debug, asan, tsan and Clang pass (262 tests); the threaded tests passed repeated runs; clang-format and clang-tidy are clean. Added 11 learnings, completed DD-22 and the M6 review-log section. Not committed: asked for approval.
+**Outcome:** modified: before committing, the user asked for a simpler quote generation (#64).
+
+### #64 — 2026-12-14 — Reduce the complexity of quote generation
+> How we can reduce the complexity for quote generation. I need a managable application which can be reviewed and analyzed easily.
+
+**AI response:** listed four sources of complexity, each with its cost, a simpler replacement and what it loses: S1 `Pacer` (→ sleep `1 s / rate` per line), S2 the mean-reverting walk (→ noise around a fixed price), S3 eight invalid kinds with three V-1 variants (→ six kinds, one per rule), S4 `Stats` once per tick through a `Tally` (→ once per line). Recommended all four; keep the seeds, tags, `push_for`, the hand-made random-number mapping and `max_lines`. Estimated about 540 → 250 lines of code.
+**Outcome:** modified: the user chose their own variants in #65.
+
+### #65 — 2026-12-14 — Simplification decisions
+> Lets drop pacer for now.
+> Yes create random prices in simplest way. that is base +/- random offset.
+> Create a input array of 8 invalid strings and randomly send one of them.
+> Yes simplest way for stats for now.
+
+**AI response:** read "drop pacer for now" as no pacing at all (no `rate` option; sources run as fast as the queue takes them) and said so. Rewrote `QuoteGenerator`: a fixed array of eight invalid lines (`{src}` replaced by the source id; the V-3 line uses the reserved id `SPOOF`), and prices as base ± up to 0.1% with a fixed spread. `FeedHandler::run()` became a short loop and `Stats` is updated per line; deleted `Pacer` and its tests. Re-ran all presets and Clang (253 tests), the repeated threaded runs, tidy and format, and thirteen mutations (twelve caught). Rewrote §6.4 (Q3 marked changed in review), updated §4, §9, §10, §11, the roadmap, learnings, DD-22 and the review log. The IDE had marked the new files intent-to-add in git; removed the deleted `Pacer` entries from the index. Not committed: asked for approval.
+**Outcome:** accepted; the user then asked a question about stop and the closed queue (#66).
+
+### #66 — 2026-12-14 — Which happens first: stop() or the queue closing? Is stop() used?
+> In FeedHandler.cpp::FeedHandler::push_until_stopped(Quote&& quote)
+>
+> we have void FeedHandler::stop()
+>
+> and in push_until_stopped, it checks for if out_ queue is closed.
+>
+> Which happens first or FeedHandler::stop() is given but not used in code?
+
+**AI response:** explained that `stop()` comes first in the §7 shutdown order: main stops and joins every feed handler, and only then is the ingest queue closed (by `Aggregator::stop()`). So in a correct shutdown a handler never sees `kClosed`; that branch is defensive, for a queue closed while handlers still run (a shutdown-order bug), and is covered by `ClosedQueueStopsHandler`. `stop()` has no caller in the application yet because `Application` is M8; today it is called by the tests and by `~FeedHandler()`. Walked through how the stop flag reaches a blocked push (the `kTimeout` branch, within one `poll_interval`). Offered to add a comment to the `kClosed` branch.
+**Outcome:** accepted (#67).
+
+### #67 — 2026-12-14 — Add the comment and commit M6
+> yes add the comment and commit M6
+
+**AI response:** added a comment to the `kClosed` branch of `push_until_stopped`: in the §7 order main stops and joins every feed handler before the queue is closed, so the branch is a safety net for a queue closed out of order. Measured M6 from the session file: AI time about 42 min (design 11 min, implementation and simplification 31 min; the 7 min the user spent answering the AI's questions in #60–#61 is excluded), total 4 h 52 min (17:39:50 → 22:31:37 UTC). Committed M6 as eight commits: the §6.4 design, `push_for`, `QuoteGenerator` and `mda_sim`, `FeedHandler`, removing `mda_feed_sim`, tests, learnings/roadmap/README/time log, and this AI-usage record. Each code commit was built and tested on its own in a temporary worktree. No tag and no push.
+**Outcome:** accepted.
