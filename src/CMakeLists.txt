@@ -14,8 +14,15 @@ add_library(mda_queue INTERFACE)
 target_include_directories(mda_queue INTERFACE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(mda_queue INTERFACE Threads::Threads)
 
+# Simulated sources (requirements §6.4.1): synthetic feed lines. No I/O, no threads.
+add_library(mda_sim STATIC
+  sim/quote_generator.cpp
+)
+target_link_libraries(mda_sim PUBLIC mda_core PRIVATE mda_warnings)
+
 # The threads (requirements §4, §6.3): only this area combines threads, queues and the core.
 add_library(mda_engine STATIC
   engine/aggregator.cpp
 )
-target_link_libraries(mda_engine PUBLIC mda_core mda_queue Threads::Threads PRIVATE mda_warnings)
+target_link_libraries(mda_engine PUBLIC mda_core mda_queue Threads::Threads
+                      PRIVATE mda_warnings)
