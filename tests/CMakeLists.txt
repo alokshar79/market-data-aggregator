@@ -17,6 +17,8 @@ add_executable(mda_tests
   unit/core/pending_publish_queue_test.cpp
   unit/core/quote_book_test.cpp
   unit/core/validation_test.cpp
+  unit/queue/bounded_mpsc_queue_test.cpp
+  unit/queue/spsc_ring_test.cpp
 )
-target_link_libraries(mda_tests PRIVATE mda_core mda_warnings GTest::gtest_main)
+target_link_libraries(mda_tests PRIVATE mda_core mda_queue mda_warnings GTest::gtest_main)
 gtest_discover_tests(mda_tests DISCOVERY_MODE PRE_TEST)
