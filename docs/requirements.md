@@ -173,7 +173,7 @@ The client sends one command per line. Responses are lines. Only two commands ex
 | Implementation | `std::deque`/ring + `std::mutex` + 2 `std::condition_variable`s. Simple and obviously correct; contention is low at the target rates. | Lock-free ring buffer: `std::atomic<size_t>` head and tail, acquire/release ordering, cache-line-padded indices. |
 | **When full** | The producer **blocks** (`push` waits on `not_full`). The feed handler stops reading its socket, the kernel TCP buffer fills, and **backpressure flows to the source**, as with a real feed. | The aggregator **never blocks**. Updates that don't fit wait in the aggregator's **pending-publish queue** and are conflated per instrument, then **published in order once the ring has space** (§6.1). |
 | When empty | The consumer **blocks** on `not_empty` until a producer pushes or the queue is closed. `pop_batch(max=512)` drains several updates per wake-up. | The publisher sees nothing on its 1 ms poll tick and services its sockets. |
-| Close / shutdown | `close()`: later pushes fail, and `pop_batch` returns the remaining items and then signals *closed*. | The aggregator sets `done` (atomic, release) after its last push. The publisher exits when it sees `done` and an empty ring. |
+| Close / shutdown | `close()`: later pushes fail, and `pop_batch` returns the remaining items and then signals *closed*. | The aggregator calls the ring's `close()` (release) after its last push (DD-20 Q4). The publisher exits when it sees `closed()` and then an empty ring (§6.2.2). |
 
 **Why these choices:**
 - **Ingest is mutex-based:** a lock-free MPSC queue is hard to get right. The mutex queue is easy to review, and batch-popping spreads the lock cost over many updates. A lock-free MPSC is a drop-in later behind the same interface.
@@ -190,7 +190,7 @@ The aggregator owns a **pending-publish queue**: a FIFO of instruments (`std::de
 3. **When it is flushed:** the aggregator moves pending entries into the ring, from the front, for as long as `try_push` succeeds. It does this (a) before processing each ingest batch, (b) after each batch, and (c) on a 1 ms timeout when the ingest queue is idle but something is pending. Flushing stops at the first failed `try_push`, so order is kept.
 4. **Bounded:** at most one pending entry per instrument, so the backlog never grows beyond the number of instruments.
 5. **Visible:** each conflation increments `Stats::conflated`. Subscribers see it as a gap in the per-instrument `seq`.
-6. **Shutdown:** the aggregator flushes the pending queue until it is empty (the publisher is still draining the ring at that point) before setting `done`.
+6. **Shutdown:** the aggregator flushes the pending queue until it is empty (the publisher is still draining the ring at that point) before closing the ring (`close()`, DD-20 Q4).
 
 Example: the ring is full. Updates arrive in this order: EURUSD(seq 7), GBPUSD(seq 3), EURUSD(seq 8). The pending queue then holds [EURUSD→8, GBPUSD→3]. When space frees, the ring receives EURUSD seq 8, then GBPUSD seq 3. EURUSD seq 7 was conflated away.
 
@@ -281,7 +281,7 @@ How the aggregator will use it (M5):
 loop:
   status = pending.empty() ? q.pop_batch(batch, 512) : q.pop_batch_for(batch, 512, 1ms)
   flush pending; process batch; flush pending
-  if status == kClosed: break              # then flush pending until empty, set done (§7)
+  if status == kClosed: break              # then flush pending until empty, close the ring (§7)
 ```
 
 #### 6.2.2 `SpscRing<T>` (publish)
@@ -388,6 +388,208 @@ All of these run under the `debug`, `asan` and `tsan` presets.
 
 **CMake:** a new `mda_queue` INTERFACE library (include dir plus `Threads::Threads`). `mda_core` does not need it; the tests link it and add `tests/unit/queue/*.cpp` to `mda_tests`. The headers are compiled, warned on (`-Werror`) and clang-tidied through the test translation units, since `HeaderFilterRegex` covers `include/`.
 
+### 6.3 Aggregator engine design (M5, decided in review: DD-21)
+
+M5 wires the M3 core (`QuoteBooks`, `PendingPublishQueue`) to the M4 queues. The work is split along the area rule (NFR-6, roadmap §2): everything that decides *what* to publish is in `core` and runs without threads; `engine` only adds the thread and the queues. The open points in §6.3.4 were decided in review before any code was written: every recommendation was accepted (DD-21).
+
+| Class | Area | Threads | Role |
+|---|---|---|---|
+| `Stats` | `core` (`stats.hpp`) | none: atomics only | FR-13 counters, shared by reference with every thread that updates them (§6.3.1) |
+| `AggregatorCore` | `core` (`aggregator_core.hpp`) | none | Owns `QuoteBooks` and `PendingPublishQueue`. `process(batch)` and `flush()`. It knows no ring type: it takes the `try_push` callable as `PendingPublishQueue` does (M3), so `core` does not depend on `queue` |
+| `Aggregator` | `engine` (`aggregator.hpp/.cpp`) | 1 | Owns an `AggregatorCore` and the thread. Connects it to `BoundedMpscQueue<Quote>` and `SpscRing<BestQuoteUpdate>` |
+
+**CMake:** `AggregatorCore` is header-only (its constructor is inline too) and is part of `mda_core`'s include tree. A new `mda_engine` static library (`src/engine/aggregator.cpp`) links `mda_core`, `mda_queue` and `Threads::Threads`. `mda_tests` links `mda_engine`.
+
+#### 6.3.1 `Stats` (core)
+
+```cpp
+/// One monotonic counter, safe to update from any thread.
+class Counter {
+public:
+  void add(std::uint64_t n = 1) noexcept { value_.fetch_add(n, std::memory_order_relaxed); }
+  std::uint64_t get() const noexcept { return value_.load(std::memory_order_relaxed); }
+private:
+  std::atomic<std::uint64_t> value_{0};
+};
+
+inline constexpr std::size_t kRejectReasonCount = 7;   // RejectReason::None .. Timestamp
+
+/// FR-13 counters, grouped by the thread that writes them. Not copyable or movable (atomics).
+struct Stats {
+  struct alignas(64) Ingest {                          // feed handlers (M6)
+    Counter accepted;                                  // passed V-1..V-6 and pushed to the ingest queue
+    std::array<Counter, kRejectReasonCount> rejected;  // indexed by RejectReason; [None] unused
+  } ingest;
+  struct alignas(64) Aggregation {                     // aggregator thread only (M5)
+    Counter processed;      // quotes popped and applied to the books, out-of-order ones included
+    Counter out_of_order;   // V-7
+    Counter emitted;        // BestQuoteUpdates computed (FR-7)
+    Counter published;      // accepted by the publish ring
+    Counter conflated;      // replaced a pending update (§6.1 rule 5)
+  } aggregation;
+  struct alignas(64) Publication {                     // publisher (M7)
+    Counter clients;        // client connections accepted
+  } publication;
+};
+```
+
+**How it is thread-safe:**
+- Every counter is a `std::atomic<std::uint64_t>` and changes only through `fetch_add`, which is an atomic read-modify-write. Several feed handlers adding to `accepted` at once cannot lose an increment.
+- `relaxed` ordering is enough because no thread reads a counter to decide whether *other* data is visible. The final printout (M8) runs after every thread has been joined, and `join()` gives happens-before, so it sees the final values. Tests may read a counter while threads run: the value is a recent one, and no test uses it to conclude anything about other data (the queues have their own synchronisation).
+- **False sharing:** the three groups sit on separate cache lines, so the aggregator's writes do not bounce the line the feed handlers write. The feed handlers still share `accepted` (one contended `fetch_add` per quote). That is cheap at the target rates. Per-thread counters summed after the joins are the upgrade if profiling shows a cost (Q2).
+- The aggregator tallies its counters locally during a batch and adds each once per batch (zero adds are skipped).
+
+**Invariants** (checked by the tests): while running, `emitted == published + conflated + pending`. After shutdown the pending queue is empty, so `emitted == published + conflated`; and `processed` equals the number of quotes pushed into the ingest queue (`ingest.accepted` from M6 on).
+
+#### 6.3.2 `AggregatorCore` (core, no threads)
+
+```cpp
+class AggregatorCore {
+public:
+  explicit AggregatorCore(Stats& stats);              // stats must outlive the core
+
+  /// Applies the quotes in order and publishes every update they produce (§6.1).
+  /// Moves from the quotes; the caller reuses the vector (pop_batch clears it).
+  template <class TryPush> void process(std::vector<Quote>& batch, TryPush try_push);
+
+  /// Hands pending updates to try_push, oldest first, until it refuses one. Returns how many.
+  template <class TryPush> std::size_t flush(TryPush try_push);
+
+  bool has_pending() const noexcept;
+  std::size_t pending_size() const noexcept;
+  const QuoteBooks& books() const noexcept;           // for tests and final checks
+
+private:
+  QuoteBooks books_;
+  PendingPublishQueue pending_;
+  Stats& stats_;
+};
+```
+`TryPush` is the M3 contract: `bool try_push(BestQuoteUpdate&)`, which may move from the update only when it returns true. The engine passes `[this](BestQuoteUpdate& u) { return out_.try_push(u); }`; the core tests pass a real `SpscRing` of capacity 1 or 2.
+
+```
+process(batch, try_push):
+  published = out_of_order = emitted = conflated = 0
+  counted = [&](u): if try_push(u): ++published; return true
+                    return false
+  pending_.flush(counted)                         # §6.1 rule 3(a), see Q6
+  for quote in batch:                             # in arrival order
+    r = books_.apply(move(quote))                 # V-7 is checked inside the book
+    if r.status == OutOfOrder:   ++out_of_order   # dropped
+    elif r.status == BestChanged:                 # FR-7: price or source changed (DD-18)
+      ++emitted
+      if pending_.publish(move(*r.update), counted):   # flushes first; never overtakes (rule 1)
+        ++conflated                               # replaced in place, kept its slot (rule 2)
+  pending_.flush(counted)                         # §6.1 rule 3(b)
+  stats_.aggregation.processed += batch.size(); out_of_order, emitted, published, conflated likewise
+
+flush(try_push):                                  # rule 3(c) and shutdown
+  n = pending_.flush(try_push)
+  stats_.aggregation.published += n
+  return n
+```
+
+#### 6.3.3 `Aggregator` (engine, one thread)
+
+```cpp
+class Aggregator {
+public:
+  static constexpr std::size_t kMaxBatch = 512;                    // §6
+  static constexpr std::chrono::milliseconds kFlushInterval{1};    // §4
+
+  Aggregator(BoundedMpscQueue<Quote>& in, SpscRing<BestQuoteUpdate>& out, Stats& stats);
+  ~Aggregator();                    // calls stop()
+  // Not copyable, not movable: the thread uses `this`.
+
+  void start();                     // starts the thread; std::logic_error if already started
+  void stop();                      // closes `in`, joins the thread; idempotent; no-op if never started
+  const AggregatorCore& core() const noexcept;   // read only after stop() has returned
+
+private:
+  void run();
+  BoundedMpscQueue<Quote>& in_;     // the queues outlive the aggregator (§4, Ownership)
+  SpscRing<BestQuoteUpdate>& out_;
+  AggregatorCore core_;
+  std::thread thread_;              // last member
+};
+```
+
+```
+run():                                            # aggregator thread
+  push  = [&](u): return out_.try_push(u)
+  batch = vector<Quote>, reserved kMaxBatch
+  loop:
+    status = core_.has_pending() ? in_.pop_batch_for(batch, kMaxBatch, kFlushInterval)
+                                 : in_.pop_batch(batch, kMaxBatch)   # blocks only on input (NFR-4)
+    if status == kItems:   core_.process(batch, push)
+    if status == kTimeout: core_.flush(push)      # idle, but something is pending (rule 3c)
+    if status == kClosed:  break                  # closed AND drained: every accepted quote applied
+  # Shutdown (§6.1 rule 6, §7). The publisher is still draining the ring.
+  while core_.has_pending():
+    if core_.flush(push) == 0: this_thread::yield()   # ring full: give the publisher time (Q5)
+  out_.close()                                    # after the last try_push, on the same thread
+
+stop():                                           # main thread (or the destructor)
+  if not thread_.joinable(): return
+  in_.close()                                     # idempotent; §7 has already joined the feed handlers (Q4)
+  thread_.join()
+```
+
+Why it is correct:
+- **Nothing accepted is lost (FR-14):** `pop_batch` returns `kClosed` only when the queue is closed *and* empty (M4), so every quote pushed before `close()` reaches `process`.
+- **The aggregator never blocks on output (NFR-4):** its only blocking call is the input pop. Ring pushes are `try_push`. The one wait on output is the shutdown loop, after the input has closed.
+- **The publisher sees everything:** `out_.close()` comes after the last `try_push` on the same thread. A consumer that follows the §6.2.2 rule (read `closed()`, then drain) therefore gets every update before it stops.
+- **Order:** every update goes through `PendingPublishQueue::publish` or `flush`, which keep FIFO order and stop at the first refusal (§6.1).
+- **Shared state:** `in_.close()` from main is thread-safe (mutex). `core()` is read after `join()`, which gives happens-before. `Stats` as in §6.3.1.
+- **Wording:** §6 (close/shutdown row), §6.1 rule 6 and the §7 diagram said "set `done`". Since DD-20 Q4 that is the ring's `close()`; they now say so.
+
+#### 6.3.4 Open questions (decided in review: all recommendations accepted, DD-21)
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| Q1 | Where does `process(batch)` live? | (a) `AggregatorCore` in `core` (books, pending queue, counters; takes `try_push`) plus a thin `Aggregator` thread in `engine`; (b) one `engine::Aggregator` with a public `process()` that pushes straight into the real ring | **(a).** NFR-6 lists aggregation as core logic. The core stays free of threads and of the `queue` area, like `PendingPublishQueue` in M3. The engine class is left with only the loop and shutdown, which is what its tests cover. |
+| Q2 | How is `Stats` made thread-safe? | (a) one shared `Stats` of relaxed atomic counters, grouped by writer on separate cache lines; (b) each component keeps plain counters, and main sums them after the joins; (c) a struct behind a mutex | **(a).** One object passed by reference, no merge code, and tests can read it while threads run. A contended `fetch_add` on `accepted` costs little at about 100k/s. (b) is the upgrade if profiling shows contention. (c) puts a lock on the feed handlers' hot path for no gain. |
+| Q3 | Counters beyond the FR-13 list (`processed`, `emitted`, `published`) | (a) add them; (b) only the FR-13 list | **(a).** They give invariants the tests can check (`processed` = quotes pushed, `emitted` = `published` + `conflated`), the M8 end-to-end test can reuse them, and they are useful in the shutdown printout. |
+| Q4 | Who closes the ingest queue on `stop()`? | (a) `Aggregator::stop()` closes it, then joins; (b) the caller must close it, and `stop()` only joins | **(a).** The destructor needs it anyway: joining a thread blocked in `pop_batch` on an open queue would hang. The §7 order joins the feed handlers first, so nothing is lost. `Application` may still call `close()` itself; it is idempotent. |
+| Q5 | Shutdown flush while the ring stays full | (a) retry with `yield()` until the pending queue is empty, with no limit; (b) give up after a deadline and count the dropped updates | **(a).** §7 keeps the publisher draining until the ring is closed, so this ends within about one publisher tick (1 ms), and at most one update per instrument is pending. (b) would drop updates in a normal shutdown. If the publisher is gone, (a) hangs: a bug in the shutdown order that a test would show as a timeout. |
+| Q6 | Explicit flush before each batch | (a) keep it; (b) drop it, because `publish()` already flushes before each update and the after-batch flush covers batches that emit nothing | **(a).** One call, and it matches the wording of §6.1 rule 3 and the §8 diagram. *Honest note:* it cannot be observed from outside, so no test can tell (a) from (b). |
+| Q7 | When does the thread start? | (a) an explicit `start()`; (b) in the constructor | **(a).** `Application` (M8) can build every component, then start them from downstream to upstream (publisher, aggregator, feed handlers). Tests can construct without starting. |
+| Q8 | An exception escaping the thread (e.g. `std::bad_alloc`) | (a) not caught: `std::terminate`; (b) caught in `run()`, recorded, and the ring closed so the publisher exits | **(a).** The books may be half-updated and cannot be trusted, so failing fast is the honest outcome. Listed in §12 as a known limitation. (b) needs an error channel to main that nothing else uses yet. |
+
+#### 6.3.5 Tests
+
+**`tests/unit/core/aggregator_core_test.cpp`: no threads.** A real `SpscRing<BestQuoteUpdate>` of capacity 1 or 2, drained by the test thread. A scenario table (named rows, as in M3): each row is a ring capacity plus a sequence of steps, `Batch{quotes}`, `Pop{expected updates}` (instrument, seq, bid, bid_src, offer, offer_src) or `Flush{expected count}`. After every step the checker compares `processed`, `out_of_order`, `emitted`, `published`, `conflated` and `pending_size()` with the row, and asserts `emitted == published + conflated + pending`.
+- `FirstQuoteEmitsSeq1`.
+- `WorseQuoteFromAnotherSourceEmitsNothing` (FR-7).
+- `SourceChangeAtSamePriceEmits` (DD-18).
+- `OutOfOrderDroppedAndCounted` (V-7): no update and `out_of_order` = 1; then an equal timestamp replaces and emits.
+- `QuotesInOneBatchApplyInOrder`: two quotes from one source in one batch, the later one wins.
+- `SpecExample_6_1`: capacity 1. EURUSD is first advanced to seq 6 and GBPUSD to seq 2 (each update drained), then the ring is filled. The batch EURUSD(7), GBPUSD(3), EURUSD(8) leaves pending [EURUSD→8, GBPUSD→3] with `conflated` = 1. Pop and flush then give EURUSD seq 8, then GBPUSD seq 3: a subscriber sees EURUSD jump from 6 to 8.
+- `NewUpdateDoesNotOvertakePending`: capacity 1, pending [EURUSD], the ring is popped (one free slot), then a batch with a GBPUSD change: the ring gets EURUSD first and GBPUSD becomes pending (rule 1).
+- `PendingFlushedByBatchWithoutUpdates`: pending [EURUSD], the ring is popped, then a batch whose quote changes nothing: EURUSD is in the ring after `process` (rule 3).
+- `FlushOnlyWhenRingHasSpace`: `Flush` on a full ring returns 0. After a pop it returns 1 (the core half of rule 3c).
+- `EmptyBatchOnlyFlushes`.
+- **Scripted ring** (added during implementation): two tests whose `try_push` answers come from a list, so the ring can gain space *in the middle of a batch*, as it does when the publisher drains concurrently. With a real ring and one thread that cannot happen, so the table alone could not catch an update that skips the pending queue. `NewUpdateDoesNotOvertakeWhenSpaceAppearsMidBatch` (rule 1) and `AfterBatchFlushUsesSpaceFreedDuringBatch` (rule 3b).
+- **Mutation check** (temporary, not committed), and what caught each mutation:
+
+  | Mutation | Caught by |
+  |---|---|
+  | Drop both batch flushes | `PendingFlushedByBatchWithoutUpdates`, `EmptyBatchOnlyFlushes` |
+  | Drop the after-batch flush (3b) | `AfterBatchFlushUsesSpaceFreedDuringBatch` (the table alone did not catch it) |
+  | Drop the before-batch flush (3a) | Only the same scripted test, because its script counts calls. It is not a behaviour change (Q6) |
+  | Push straight to the ring when it has space (overtaking) | `NewUpdateDoesNotOvertakeWhenSpaceAppearsMidBatch`, `DrainsEverythingOnClose` (the table alone did not catch it) |
+  | Do not count conflations | `SpecExample_6_1`, `DrainsEverythingOnClose` |
+  | `pop_batch` instead of `pop_batch_for` while pending | `TimeoutFlushesPendingWithoutNewQuotes` (at its 10 s deadline) |
+  | Close the ring without the shutdown flush | `CloseFlushesPendingBeforeClosingRing` |
+
+**`tests/unit/engine/aggregator_test.cpp`: real queues and threads.** No sleeps. Waits spin with `yield()` on an observable condition, and every spin has a 10 s deadline that *fails* the test rather than hanging it.
+- `DrainsEverythingOnClose` (stress): ingest capacity 64, ring capacity 8, so producers block, updates are pending and conflate, and the shutdown flush has work to do. 4 producer threads, each one source, push 20 000 quotes round-robin over 3 instruments, with increasing timestamps and prices distinct per source. One consumer thread drains the ring with the §6.2.2 termination loop. It checks that `seq` strictly increases per instrument and keeps the last update per instrument. The test joins the producers, calls `stop()` and joins the consumer. Checks: the consumer stopped (the ring was closed); `processed` = 80 000; `out_of_order` = 0; `emitted == published + conflated`; updates received = `published`; and per instrument, the last update's bid is the highest of the sources' last bids, its offer the lowest of their last offers, and its `seq` equals the book's `seq()` (read through `core()` after `stop()`).
+- `TimeoutFlushesPendingWithoutNewQuotes` (rule 3c): ring capacity 1, no consumer thread. Push one EURUSD and one GBPUSD quote **before** `start()`, so the first `pop_batch` takes both in one batch: EURUSD fills the ring and GBPUSD stays pending. `consumer_waiting()` can become true only after that batch, because the queue was never empty before it. The test spins until it is true: the aggregator has finished `process` and is waiting. The test then pops EURUSD and pushes **nothing**. GBPUSD must still arrive, and only the timed wait can deliver it, since no quote arrives and `close()` is not called. Mutation check: replacing `pop_batch_for` with `pop_batch` makes this test fail at its deadline.
+- `CloseFlushesPendingBeforeClosingRing` (rule 6): ring capacity 1, no consumer thread. Quotes for 3 instruments are pushed before `start()`. Once `consumer_waiting()`, a helper thread calls `stop()`, which cannot finish yet because the ring is full. The test pops the three updates (spinning on `try_pop`) and checks their order. Right after the first pop, `closed()` must be false: the ring holds one update, so at least one is still pending. After the helper has joined, `closed()` is true and the ring is empty.
+- `AggregatorLifecycle` (four small named tests rather than a table, because each needs a different set-up): `stop()` without `start()` is a no-op; `stop()` twice; destruction without `stop()` while the thread is blocked on an empty queue returns (the destructor closes and joins); `start()` twice throws.
+
+All run under the `debug`, `asan` and `tsan` presets.
+
 ---
 
 ## 7. Clean shutdown sequence
@@ -406,8 +608,9 @@ sequenceDiagram
   M->>IQ: close()
   AG->>IQ: pop_batch drains remainder → closed
   AG->>PQ: flush pending-publish queue in order until empty
-  AG-->>M: set done, thread exits (join)
-  PB->>PQ: drain until done && empty
+  AG->>PQ: close() after the last push
+  AG-->>M: thread exits (join)
+  PB->>PQ: drain until closed and empty
   PB->>PB: flush client buffers, close sockets
   PB-->>M: thread exits (join)
   M->>M: print final stats, return 0
@@ -510,6 +713,7 @@ mda_aggregator --source SRC_A=127.0.0.1:7001 --source SRC_B=127.0.0.1:7002 ...
 - Linux only (POSIX sockets, `poll`, `sigwait`).
 - Strings in queue elements allocate memory. Fixed-size ids are a later optimisation.
 - No `UNSUBSCRIBE`: a client stops a subscription by disconnecting.
+- An exception escaping the aggregator thread (e.g. `std::bad_alloc`) is not caught and ends the process through `std::terminate`: the books may be half-updated, so failing fast is the honest outcome (DD-21, Q8).
 - Conflated subscribers miss intermediate values. They always get the latest one, and they can detect the gap through `seq`.
 - On a price tie, the source named as best depends on arrival order across feed-handler threads (FR-6), so `bid_src`/`offer_src` can differ between runs. The prices never do.
 
