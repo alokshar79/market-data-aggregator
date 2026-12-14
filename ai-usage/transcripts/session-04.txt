@@ -1,0 +1,1832 @@
+
+❯ We're starting session 4 of this assignment. Read CLAUDE.md (and
+  docs/learnings.md, which it imports), then docs/roadmap.md and
+  docs/requirements.md. Check git log --oneline and git tag to confirm M0–M3
+  are done. Check the last entry in ai-usage/prompt-log.md: log this prompt as
+  the next number and continue from there. If any prompt-log entries are
+  uncommitted, include them in the M4 docs(ai-usage) commit. Measure AI time
+  and total time for M4 as CLAUDE.md describes (DD-19).
+
+  Then start M4 (queues) as described in roadmap §3 and requirements §6 and §9.
+  Both are header-only templates in the queue area (include/mda/queue/), with
+  no I/O and no domain knowledge:
+  - BoundedMpscQueue<T>: mutex + two condition variables; blocking push
+  (backpressure, never drops), pop_batch(max) that drains several items per
+  wake-up, a way to wait with a timeout (the aggregator waits 1 ms while
+  updates are pending, §4), and close() with drain-after-close semantics.
+  - SpscRing<T>: lock-free, power-of-two capacity, atomic head/tail with
+  acquire/release, cache-line-padded indices. Its try_push must honour the
+  PendingPublishQueue contract from M3: move from the item only when the push
+  succeeds.
+
+  Tests (table-driven where it fits, named rows as in M2/M3) must include
+  blocking when empty (woken by push and by close), blocking when full (woken
+  by pop and by close), drain after close, an N-producer stress test, and for
+  the ring: wrap-around, full/empty, and a 1x1 ordering stress test. Every
+  concurrency test must pass under the tsan preset. Avoid tests that depend on
+  sleeps for correctness. Where a test has to show that a thread is blocked,
+  explain how it does that without being flaky.
+
+  Before writing code, give me a short plan for M4: files, public interfaces,
+  how CMake picks up the header-only code, and the test cases you intend to
+  write. Raise any behaviour that the requirements leave open as a question
+  with your recommendation. Wait for my approval.
+  Document psesudo code or design detail for both queues in requirement doc. I
+  want to review queue details before implementation.
+
+● I'll start with the session-start checks.
+
+  Searched for 1 pattern, read 2 files, ran 1 shell command (ctrl+o to expand)
+
+● Now let me grab this prompt's timestamp from the session file (for DD-19
+  timing).
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Session file found: this prompt landed at 10:57:26 UTC, so that's when M4
+  starts. Checking the tidy header filter and the existing test style before I
+  write the design section.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I have what I need. Writing the queue design as a new §6.2 in
+  docs/requirements.md, with the open questions at the end for your review.
+
+● Update(docs/requirements.md)
+  ⎿  Added 194 lines
+      194 
+      195  Example: the ring is full. Updates arrive in this order: EURUS
+           D(seq 7), GBPUSD(seq 3), EURUSD(seq 8). The pending queue then
+            holds [EURUSD→8, GBPUSD→3]. When space frees, the ring receiv
+           es EURUSD seq 8, then GBPUSD seq 3. EURUSD seq 7 was conflated
+            away.
+      196 
+      197 +### 6.2 Queue design (M4, draft for review)                   
+      198 +                                                              
+      199 +Both queues are header-only templates in `include/mda/queue/`,
+          + namespace `mda`. They know nothing about quotes, do no I/O an
+          +d start no threads (NFR-6). The open points are listed in §6.2
+          +.3 and are decided in review before any code is written.      
+      200 +                                                              
+      201 +#### 6.2.1 `BoundedMpscQueue<T>` (ingest)                     
+      202 +                                                              
+      203 +```cpp                                                        
+      204 +enum class PopStatus { kItems, kTimeout, kClosed };           
+      205 +                                                              
+      206 +template <class T> class BoundedMpscQueue {                   
+      207 +public:                                                       
+      208 +  explicit BoundedMpscQueue(std::size_t capacity);   // throws
+          + std::invalid_argument if 0                                   
+      209 +  // Not copyable, not movable (threads hold references to it)
+          +.                                                             
+      210 +                                                              
+      211 +  bool push(T&& item);          // blocks while full; false if
+          + closed (item not moved from)                                 
+      212 +  PopStatus pop_batch(std::vector<T>& out, std::size_t max);  
+          +               // blocks while empty                          
+      213 +  PopStatus pop_batch_for(std::vector<T>& out, std::size_t max
+          +,                                                             
+      214 +                          std::chrono::nanoseconds timeout);  
+          +                // waits at most timeout                      
+      215 +  void close();                 // idempotent; wakes every wai
+          +ting producer and the consumer                                
+      216 +                                                              
+      217 +  std::size_t capacity() const noexcept;                      
+      218 +  std::size_t waiting_producers() const;   // threads blocked 
+          +in push (see tests, §6.2.4)                                   
+      219 +  bool consumer_waiting() const;           // consumer blocked
+          + in pop_batch[_for]                                           
+      220 +                                                              
+      221 +private:                                                      
+      222 +  mutable std::mutex mutex_;                                  
+      223 +  std::condition_variable not_empty_;      // consumer waits h
+          +ere                                                           
+      224 +  std::condition_variable not_full_;       // producers wait h
+          +ere                                                           
+      225 +  std::deque<T> items_;                    // size() <= capaci
+          +ty_                                                           
+      226 +  const std::size_t capacity_;                                
+      227 +  bool closed_ = false;                                       
+      228 +  std::size_t waiting_producers_ = 0;                         
+      229 +  bool consumer_waiting_ = false;                             
+      230 +};                                                            
+      231 +```                                                           
+      232 +                                                              
+      233 +Pseudocode (every field above is guarded by `mutex_`):        
+      234 +                                                              
+      235 +```                                                           
+      236 +push(item):                                                   
+      237 +  lock                                                        
+      238 +  if items_.size() == capacity_ and not closed_:              
+      239 +    ++waiting_producers_                                      
+      240 +    not_full_.wait(lock, until: items_.size() < capacity_ or c
+          +losed_)                                                       
+      241 +    --waiting_producers_                                      
+      242 +  if closed_: return false                 # item untouched; t
+          +he caller still owns it                                       
+      243 +  items_.push_back(move(item))                                
+      244 +  unlock                                                      
+      245 +  not_empty_.notify_one()                  # only one consumer
+          +, so notify_one is enough                                     
+      246 +  return true                                                 
+      247 +                                                              
+      248 +pop_batch(out, max)            = pop_impl(out, max, deadline =
+          + none)                                                        
+      249 +pop_batch_for(out, max, t)     = pop_impl(out, max, deadline =
+          + steady_clock::now() + t)                                     
+      250 +                                                              
+      251 +pop_impl(out, max, deadline):                                 
+      252 +  out.clear()                              # keeps capacity: n
+          +o allocation in steady state                                  
+      253 +  lock                                                        
+      254 +  if items_.empty() and not closed_:                          
+      255 +    consumer_waiting_ = true                                  
+      256 +    wait on not_empty_ until (not items_.empty() or closed_), 
+          +or the deadline passes                                        
+      257 +    consumer_waiting_ = false                                 
+      258 +  if items_.empty():                                          
+      259 +    return closed_ ? kClosed : kTimeout                       
+      260 +  was_full = (items_.size() == capacity_)                     
+      261 +  move min(max, items_.size()) items from the front of items_ 
+          +into out                                                      
+      262 +  unlock                                                      
+      263 +  if was_full: not_full_.notify_all()      # k slots freed can
+          + unblock up to k producers                                    
+      264 +  return kItems                                               
+      265 +                                                              
+      266 +close():                                                      
+      267 +  lock; closed_ = true; unlock                                
+      268 +  not_full_.notify_all()                   # blocked producers
+          + return false                                                 
+      269 +  not_empty_.notify_all()                  # consumer drains w
+          +hat is left, then sees kClosed                                
+      270 +```                                                           
+      271 +                                                              
+      272 +Semantics:                                                    
+      273 +- **Never drops:** `push` either enqueues (true) or reports cl
+          +osed (false). It never discards an item silently.             
+      274 +- **Drain after close:** after `close()`, `pop_batch` keeps re
+          +turning `kItems` until the queue is empty, then `kClosed` on e
+          +very call. Close does not discard anything already accepted (F
+          +R-14).                                                        
+      275 +- **Waits use predicates**, so spurious wake-ups are harmless.
+          + The timed wait uses `steady_clock`.                          
+      276 +- **Notifications are sent after unlocking**, so the woken thr
+          +ead does not immediately block on the mutex. This is safe beca
+          +use the queue outlives every thread that uses it (§4, Ownershi
+          +p).                                                           
+      277 +- **FIFO:** items come out in the order the pushes acquired th
+          +e mutex. Items from one producer keep their order.            
+      278 +                                                              
+      279 +How the aggregator will use it (M5):                          
+      280 +```                                                           
+      281 +loop:                                                         
+      282 +  status = pending.empty() ? q.pop_batch(batch, 512) : q.pop_b
+          +atch_for(batch, 512, 1ms)                                     
+      283 +  flush pending; process batch; flush pending                 
+      284 +  if status == kClosed: break              # then flush pendin
+          +g until empty, set done (§7)                                  
+      285 +```                                                           
+      286 +                                                              
+      287 +#### 6.2.2 `SpscRing<T>` (publish)                            
+      288 +                                                              
+      289 +```cpp                                                        
+      290 +template <class T> class SpscRing {                           
+      291 +public:                                                       
+      292 +  explicit SpscRing(std::size_t capacity);  // throws std::inv
+          +alid_argument unless a power of two >= 1                      
+      293 +                                                              
+      294 +  bool try_push(T& item);       // producer only; moves from i
+          +tem ONLY when it returns true                                 
+      295 +  bool try_pop(T& out);         // consumer only; false if emp
+          +ty                                                            
+      296 +  void close() noexcept;        // producer only, after its la
+          +st push                                                       
+      297 +  bool closed() const noexcept; // consumer: acquire; see "Ter
+          +mination" below                                               
+      298 +  std::size_t capacity() const noexcept;                      
+      299 +                                                              
+      300 +private:                                                      
+      301 +  static constexpr std::size_t kCacheLine = 64;               
+      302 +  const std::size_t mask_;                         // capacity
+          + - 1                                                          
+      303 +  std::unique_ptr<T[]> slots_;                     // std::mak
+          +e_unique<T[]>(capacity)                                       
+      304 +  alignas(kCacheLine) std::atomic<std::size_t> tail_{0};   // 
+          +written by producer                                           
+      305 +  alignas(kCacheLine) std::size_t head_cache_ = 0;          //
+          + producer's copy of head_                                     
+      306 +  alignas(kCacheLine) std::atomic<std::size_t> head_{0};   // 
+          +written by consumer                                           
+      307 +  alignas(kCacheLine) std::size_t tail_cache_ = 0;          //
+          + consumer's copy of tail_                                     
+      308 +  alignas(kCacheLine) std::atomic<bool> closed_{false};       
+      309 +};                                                            
+      310 +```                                                           
+      311 +                                                              
+      312 +`head_` and `tail_` are **free-running counters** (never maske
+          +d). The slot is `index & mask_`. The ring holds `tail - head` 
+          +items, so it is empty when `tail == head` and full when `tail 
+          +- head == capacity`. Every slot is usable (no wasted slot). Un
+          +signed subtraction stays correct when the counters wrap, becau
+          +se the capacity is a power of two.                            
+      313 +                                                              
+      314 +Pseudocode:                                                   
+      315 +                                                              
+      316 +```                                                           
+      317 +try_push(item):                                    # producer 
+          +thread                                                        
+      318 +  t = tail_.load(relaxed)                          # only the 
+          +producer writes tail_                                         
+      319 +  if t - head_cache_ == capacity:                             
+      320 +    head_cache_ = head_.load(acquire)              # consumer 
+          +may have freed slots                                          
+      321 +    if t - head_cache_ == capacity: return false   # full: ite
+          +m untouched                                                   
+      322 +  slots_[t & mask_] = move(item)                              
+      323 +  tail_.store(t + 1, release)                      # publishes
+          + the slot write                                               
+      324 +  return true                                                 
+      325 +                                                              
+      326 +try_pop(out):                                      # consumer 
+          +thread                                                        
+      327 +  h = head_.load(relaxed)                          # only the 
+          +consumer writes head_                                         
+      328 +  if h == tail_cache_:                                        
+      329 +    tail_cache_ = tail_.load(acquire)              # sees the 
+          +slot written before tail_ moved                               
+      330 +    if h == tail_cache_: return false              # empty    
+      331 +  out = move(slots_[h & mask_])                               
+      332 +  head_.store(h + 1, release)                      # slot may 
+          +now be reused by the producer                                 
+      333 +  return true                                                 
+      334 +                                                              
+      335 +close():  closed_.store(true, release)                        
+      336 +closed(): return closed_.load(acquire)                        
+      337 +```                                                           
+      338 +                                                              
+      339 +Why it is correct:                                            
+      340 +- **Slot hand-over:** the producer writes the slot, then `tail
+          +_.store(release)`. The consumer's `tail_.load(acquire)` that s
+          +ees the new tail also sees the slot. The reverse holds for `he
+          +ad_`: the consumer finishes moving out of the slot before `hea
+          +d_.store(release)`, so the producer never overwrites a slot th
+          +at is still being read.                                       
+      341 +- **Cached indices:** each side re-reads the other side's inde
+          +x only when its cached copy says full or empty. In the common 
+          +case `try_push` and `try_pop` touch only their own cache lines
+          +.                                                             
+      342 +- **Padding:** `tail_`, `head_` and the caches are on separate
+          + cache lines to avoid false sharing between the two threads. 6
+          +4 bytes is used instead of `std::hardware_destructive_interfer
+          +ence_size`, which GCC warns about in headers (`-Winterference-
+          +size`) and older libc++ lacks.                                
+      343 +- **Requirements on T:** default-constructible and move-assign
+          +able (slots are pre-built). `BestQuoteUpdate` qualifies. A mov
+          +ed-from slot keeps its string capacity, so reuse allocates les
+          +s.                                                            
+      344 +- **The contract from M3 (`PendingPublishQueue`)** is met: `tr
+          +y_push(T&)` moves only on success, so the aggregator passes `[
+          +&](BestQuoteUpdate& u) { return ring.try_push(u); }`.         
+      345 +                                                              
+      346 +**Termination (publisher side, §7):** the producer calls `clos
+          +e()` after its last `try_push`. The consumer must read `closed
+          +()` **before** its final emptiness check:                     
+      347 +```                                                           
+      348 +loop:                                                         
+      349 +  c = ring.closed()                 # acquire: every push befo
+          +re close() is now visible                                     
+      350 +  drained = drain ring with try_pop                           
+      351 +  if c and drained == 0: break      # nothing can arrive after
+          + close()                                                      
+      352 +```                                                           
+      353 +Reading `closed()` after an empty `try_pop` would race: the pr
+          +oducer could push and close between the two reads, and the las
+          +t item would be lost.                                         
+      354 +                                                              
+      355 +#### 6.2.3 Open questions (to decide in review)               
+      356 +                                                              
+      357 +| # | Question | Options | Recommendation |                   
+      358 +|---|---|---|---|                                             
+      359 +| Q1 | How does `pop_batch` report "timed out" versus "closed"
+          +? | (a) `PopStatus` enum `{kItems, kTimeout, kClosed}`; (b) re
+          +turn the count, with a separate `closed()` query; (c) `std::op
+          +tional<std::size_t>` | **(a).** The three outcomes are distinc
+          +t and the aggregator acts differently on each. With (b) the ca
+          +ller needs a second locked call to tell timeout from closed. |
+      360 +| Q2 | One `pop_batch` with an optional timeout, or two functi
+          +ons? | (a) `pop_batch(out, max)` and `pop_batch_for(out, max, 
+          +timeout)`; (b) one function with `std::optional<nanoseconds>` 
+          +| **(a).** Mirrors `wait` / `wait_for` in the standard library
+          +; the blocking call cannot return `kTimeout`. |               
+      361 +| Q3 | What does a producer blocked in `push` get when `close(
+          +)` is called? | (a) it wakes and returns false, item not enque
+          +ued; (b) it stays blocked until there is space, then enqueues 
+          +| **(a).** Otherwise a producer can stay blocked forever if th
+          +e consumer has already stopped. In our shutdown order (§7) the
+          + feed handlers are joined before `close()`, so no accepted upd
+          +ate is lost. |                                                
+      362 +| Q4 | Where does the publisher's `done` flag live? | (a) in t
+          +he ring (`close()`/`closed()`), tested in M4; (b) a separate `
+          +std::atomic<bool>` in the engine (M5) | **(a).** It is part of
+          + the hand-over protocol between the two threads, and the order
+          +ing rule above is easier to get wrong than to test in M4. It m
+          +irrors the MPSC `close()`. |                                  
+      363 +| Q5 | Ring storage | (a) `std::unique_ptr<T[]>` of default-co
+          +nstructed slots; (b) raw aligned storage with placement new an
+          +d manual destruction | **(a).** No manual lifetime management 
+          +and no raw `new`/`delete`. The cost is that T must be default-
+          +constructible, which holds for our element types. |           
+      364 +| Q6 | Cached opposite index in the ring | (a) include `head_c
+          +ache_`/`tail_cache_`; (b) plain head/tail only | **(a).** Abou
+          +t six lines more, and it removes most cross-core cache-line tr
+          +affic. The correctness argument is the same. |                
+      365 +| Q7 | Wait counters (`waiting_producers()`, `consumer_waiting
+          +()`) in the MPSC public interface | (a) keep them, documented 
+          +as observability (usable later for a "producer blocked" stat);
+          + (b) test-only hook (friend class or `#ifdef`); (c) no hook, t
+          +ests rely on sleeps | **(a).** They make the blocking tests de
+          +terministic (§6.2.4) at the cost of one increment on the alrea
+          +dy-slow blocking path. (c) is flaky and is ruled out by the br
+          +ief for this milestone. |                                     
+      366 +| Q8 | MPSC storage | (a) `std::deque<T>` bounded by a count; 
+          +(b) pre-allocated ring of `T` | **(a).** Simplest; `Quote` hol
+          +ds strings, so per-item allocation happens anyway. (b) is a la
+          +ter optimisation behind the same interface. |                 
+      367 +| Q9 | Zero or non-power-of-two capacity | (a) throw `std::inv
+          +alid_argument` from the constructor; (b) round up to the next 
+          +power of two | **(a).** Fail fast. The CLI (FR-15) validates t
+          +he value before constructing the queue, so the user gets a cle
+          +ar message. |                                                 
+      368 +                                                              
+      369 +#### 6.2.4 Tests (`tests/unit/queue/`)                        
+      370 +                                                              
+      371 +**How a test shows that a thread is blocked, without sleeps.**
+          + The test starts the thread, then spins (with `std::this_threa
+          +d::yield()`) until `waiting_producers() == 1` or `consumer_wai
+          +ting()` is true. Those counters change under the mutex right b
+          +efore `wait`, and `wait` releases the mutex atomically, so onc
+          +e the test sees them the thread is inside `wait` and its predi
+          +cate is false. The test then checks that the thread has not fi
+          +nished (an `std::atomic<bool>` it sets on return). That is a f
+          +act, not a timing guess: the thread cannot return until the te
+          +st changes the queue. Spurious wake-ups re-check the predicate
+          + and wait again. The test then pushes, pops or closes, joins t
+          +he thread and checks the result. No test waits on a sleep for 
+          +correctness; a spin has no fixed timeout, and ctest's 120 s ti
+          +meout catches a hang.                                         
+      372 +                                                              
+      373 +`BoundedMpscQueue` (named rows):                              
+      374 +- **Single-threaded table** (each row is a named sequence of p
+          +ush / pop_batch / pop_batch_for(0) / close steps with the expe
+          +cted result per step): FIFO order; `max` limits the batch; `ou
+          +t` is cleared first; `pop_batch_for` with zero timeout on an e
+          +mpty open queue returns `kTimeout`; push after close returns f
+          +alse and the item is not moved from; drain after close (`kItem
+          +s` until empty, then `kClosed` on every later call); `close()`
+          + twice; capacity 1.                                           
+      375 +- Constructor with capacity 0 throws.                         
+      376 +- **Blocking when empty:** `ConsumerBlocksWhenEmpty_WokenByPus
+          +h` (`kItems` with that item); `ConsumerBlocksWhenEmpty_WokenBy
+          +Close` (`kClosed`); `TimedPopWokenByPushBeforeDeadline` (10 s 
+          +timeout, returns `kItems` long before it).                    
+      377 +- **Blocking when full:** `ProducerBlocksWhenFull_WokenByPop` 
+          +(its item is enqueued after the popped ones); `ProducerBlocksW
+          +henFull_WokenByClose` (returns false, item not enqueued); `One
+          +PopBatchWakesAllBlockedProducers` (capacity 4, four blocked pr
+          +oducers, one `pop_batch(4)`: all four complete, which checks `
+          +notify_all`).                                                 
+      378 +- **N-producer stress:** 4 producers × 50 000 items, capacity 
+          +64 so producers block often. Each item is `(producer, i)`. The
+          + consumer checks that each producer's `i` is strictly increasi
+          +ng with no gaps and that the total is exact. Close after joini
+          +ng the producers, then drain.                                 
+      379 +                                                              
+      380 +`SpscRing` (named rows):                                      
+      381 +- **Constructor table:** 0, 3, 6 throw; 1, 2, 1024 accepted an
+          +d `capacity()` matches.                                       
+      382 +- **Full/empty:** `try_pop` on empty is false; fill to capacit
+          +y; `try_push` on full returns false **and leaves the item unch
+          +anged** (a long `std::string` that would be empty if moved fro
+          +m); one pop makes room for one push.                          
+      383 +- **Wrap-around:** capacity 4, repeated push-3/pop-3 cycles fo
+          +r many laps, so the counters pass many multiples of the capaci
+          +ty; order is checked every time.                              
+      384 +- **1×1 ordering stress:** 1 000 000 sequential `uint64_t` thr
+          +ough a ring of capacity 16 (often full and often empty); the c
+          +onsumer checks each value equals the expected next one. A seco
+          +nd, smaller run with a `std::string` payload checks non-trivia
+          +l moves under TSAN.                                           
+      385 +- **Termination:** the producer pushes N items and calls `clos
+          +e()`; the consumer uses the loop from §6.2.2 and must receive 
+          +all N.                                                        
+      386 +                                                              
+      387 +All of these run under the `debug`, `asan` and `tsan` presets.
+      388 +                                                              
+      389 +**CMake:** a new `mda_queue` INTERFACE library (include dir pl
+          +us `Threads::Threads`). `mda_core` does not need it; the tests
+          + link it and add `tests/unit/queue/*.cpp` to `mda_tests`. The 
+          +headers are compiled, warned on (`-Werror`) and clang-tidied t
+          +hrough the test translation units, since `HeaderFilterRegex` c
+          +overs `include/`.                                             
+      390 +                                                              
+      391  ---
+      392 
+      393  ## 7. Clean shutdown sequence
+
+● Now logging this prompt as #45.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've added the queue design to the requirements doc as a new section,
+  docs/requirements.md §6.2. I haven't written any code yet and nothing is
+  committed.
+
+  Session checks: M0–M3 are done and tagged m0–m3, and the working tree was
+  clean. The last prompt-log entry was #44 and it is already committed. I logged
+  this prompt as #45. M4 started at 10:57:26 UTC, taken from the session file,
+  which is where its time measurement begins.
+
+  What §6.2 contains:
+  - §6.2.1 BoundedMpscQueue<T>: the public interface and pseudocode for push,
+    pop_batch (blocking), pop_batch_for (with a timeout), close and the
+    drain-after-close behaviour. It also explains when each condition variable
+    is signalled, and why one uses notify_one and the other notify_all. There is
+    a short sketch of how the M5 aggregator loop will use it.
+  - §6.2.2 SpscRing<T>: the interface, the memory layout and pseudocode for
+    try_push, try_pop, close and closed, with a short argument for why it is
+    correct. The two indices are counters that never reset; each side keeps a
+    cached copy of the other side's index; and the indices sit on separate
+    64-byte cache lines. try_push honours the M3 contract: it moves from the
+    item only when the push succeeds. The section also gives a termination rule
+    for the publisher: read closed() before the final emptiness check, otherwise
+    the last item can be lost.
+  - §6.2.3: nine open questions, Q1–Q9 below.
+  - §6.2.4: the test list, and how a test shows a thread is blocked without
+    sleeps. The queue keeps a count of waiting threads, updated under the mutex
+    just before each wait. The test spins until it sees that count, then checks
+    the thread has not finished. Once the count is seen, the thread can only
+    return after the test changes the queue, so this does not depend on timing.
+  - CMake: a new mda_queue header-only (INTERFACE) library. The tests link it,
+    and the new tests/unit/queue/*.cpp files are added to mda_tests. The headers
+    get -Werror and clang-tidy checks through those test files.
+
+  Open questions, with my recommendations:
+
+  ┌─────┬──────────────────────────────┬────────────────────────────────────┐
+  │  #  │           Question           │           Recommendation           │
+  ├─────┼──────────────────────────────┼────────────────────────────────────┤
+  │ Q1  │ How does pop_batch report    │ A three-value result: items,       │
+  │     │ "timed out" versus "closed"? │ timeout or closed                  │
+  ├─────┼──────────────────────────────┼────────────────────────────────────┤
+  │ Q2  │ One pop function with an     │ Two: pop_batch and pop_batch_for   │
+  │     │ optional timeout, or two?    │                                    │
+  ├─────┼──────────────────────────────┼────────────────────────────────────┤
+  │     │ What happens to a producer   │ It wakes and returns false,        │
+  │ Q3  │ blocked in push when the     │ without enqueuing its item         │
+  │     │ queue is closed?             │                                    │
+  ├─────┼──────────────────────────────┼────────────────────────────────────┤
+  │ Q4  │ Where does the publisher's   │ In the ring, as close()/closed(),  │
+  │     │ done flag live?              │ so M4 can test it                  │
+  ├─────┼──────────────────────────────┼────────────────────────────────────┤
+  │     │ How does the ring store its  │ Pre-built slots in a               │
+  │ Q5  │ slots?                       │ std::unique_ptr<T[]>, rather than  │
+  │     │                              │ raw storage with placement new     │
+  ├─────┼──────────────────────────────┼────────────────────────────────────┤
+  │     │ Should each side of the ring │                                    │
+  │ Q6  │  keep a cached copy of the   │ Yes                                │
+  │     │ other side's index?          │                                    │
+  ├─────┼──────────────────────────────┼────────────────────────────────────┤
+  │     │ Should the waiting-thread    │ Yes, as observability. This also   │
+  │ Q7  │ counts be public?            │ makes the blocking tests           │
+  │     │                              │ deterministic.                     │
+  ├─────┼──────────────────────────────┼────────────────────────────────────┤
+  │ Q8  │ What does the MPSC queue     │ A std::deque limited by a count    │
+  │     │ store items in?              │                                    │
+  ├─────┼──────────────────────────────┼────────────────────────────────────┤
+  │ Q9  │ What happens on a zero or    │ The constructor throws, rather     │
+  │     │ non-power-of-two capacity?   │ than rounding up                   │
+  └─────┴──────────────────────────────┴────────────────────────────────────┘
+
+  Once you've decided on the questions (or changed the design), I'll record them
+  as design decisions, update §6.2 to match, and implement M4.
+
+❯ Reviewed Psedueo code. all looks good. Agreed with all AI recommendations in
+  section 6.2.3 Open questions. go ahead with implementation.
+
+● Logging the prompt and recording the decisions first, then implementing.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Decisions recorded. Now the two headers.
+
+● Write(include/mda/queue/bounded_mpsc_queue.hpp)
+  ⎿  Wrote 151 lines to include/mda/queue/bounded_mpsc_queue.hpp
+       1 #pragma once
+       2
+       3 #include <cassert>
+       4 #include <chrono>
+       5 #include <condition_variable>
+       6 #include <cstddef>
+       7 #include <deque>
+       8 #include <mutex>
+       9 #include <stdexcept>
+      10 #include <utility>
+     … +141 lines (ctrl+o to expand)
+
+● Write(include/mda/queue/spsc_ring.hpp)
+  ⎿  Wrote 100 lines to include/mda/queue/spsc_ring.hpp
+      1 #pragma once
+      2
+      3 #include <atomic>
+      4 #include <cstddef>
+      5 #include <memory>
+      6 #include <stdexcept>
+      7 #include <utility>
+      8
+      9 namespace mda {
+     … +91 lines (ctrl+o to expand)
+
+● Adding the missing <algorithm> include, then wiring up CMake.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the tests, starting with a small shared helper for joining threads and
+  spinning.
+
+● Write(tests/unit/queue/thread_helpers.hpp)
+  ⎿  Wrote 40 lines to tests/unit/queue/thread_helpers.hpp
+       1 #pragma once
+       2
+       3 #include <thread>
+       4 #include <utility>
+       5
+       6 namespace mda::test {
+       7
+       8 /// A std::thread that joins in its destructor, so a failed asse
+         rtion cannot leave a joinable
+       9 /// thread behind (which would call std::terminate).
+     … +31 lines (ctrl+o to expand)
+
+● Write(tests/unit/queue/bounded_mpsc_queue_test.cpp)
+  ⎿  Wrote 352 lines to tests/unit/queue/bounded_mpsc_queue_test.cpp
+       1 #include "mda/queue/bounded_mpsc_queue.hpp"
+       2
+       3 #include "thread_helpers.hpp"
+       4
+       5 #include <algorithm>
+       6 #include <atomic>
+       7 #include <chrono>
+       8 #include <cstddef>
+       9 #include <ostream>
+      10 #include <stdexcept>
+     … +342 lines (ctrl+o to expand)
+
+● Write(tests/unit/queue/spsc_ring_test.cpp)
+  ⎿  Wrote 243 lines to tests/unit/queue/spsc_ring_test.cpp
+       1 #include "mda/queue/spsc_ring.hpp"
+       2
+       3 #include "thread_helpers.hpp"
+       4
+       5 #include <cstddef>
+       6 #include <cstdint>
+       7 #include <ostream>
+       8 #include <stdexcept>
+       9 #include <string>
+      10 #include <vector>
+     … +233 lines (ctrl+o to expand)
+
+● Renaming the close() step helper so it can't be confused with POSIX ::close,
+  adding <thread>, then building.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● GoogleTest finds the printer by ADL, which ignores the anonymous namespace.
+  Moving it into mda as PrintTo.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Debug: 194/194 pass. Now the asan and tsan presets, and a Clang build.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Both sanitizer presets are green (194/194), and the 43 queue tests pass 20
+  runs in a row under tsan. Now Clang, clang-format and clang-tidy.
+
+  Ran 1 shell command (ctrl+o to expand)
+● Clang build is clean, but clang-format and clang-tidy have findings. Before
+  fixing the tidy ones, I'll check how the M2/M3 tests handled the
+  cognitive-complexity check.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The M3 tests are clean under clang-tidy, so I'm restructuring the new tests
+  around AssertionResult helpers to keep the cognitive-complexity findings down.
+  For Q5 I'm swapping the unique_ptr array for a std::vector, and I'll flag
+  that change for you below. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● std::vector<bool> packs bits, so two threads writing neighbouring slots would
+  race. I'm adding a static_assert to rule out bool.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now rewriting the tests around helpers.
+
+● Write(tests/unit/queue/thread_helpers.hpp)
+  ⎿  Added 50 lines, removed 3 lines
+       1  #pragma once
+       2 
+       3 +#include <atomic>                                              
+       4 +#include <cstddef>                                             
+       5 +#include <functional>                                          
+       6  #include <thread>
+       7  #include <utility>
+       8 +#include <vector>                                              
+       9 
+      10 +#include <gtest/gtest.h>                                       
+      11 +                                                               
+      12  namespace mda::test {
+      13 
+      14  /// A std::thread that joins in its destructor, so a failed ass
+          ertion cannot leave a joinable
+      15  /// thread behind (which would call std::terminate).
+      16  class JoiningThread {
+      17  public:
+      12 -  template <class F>                                           
+      13 -  explicit JoiningThread(F&& f)                                
+      14 -      : thread_(std::forward<F>(f)) {}                         
+      18 +  explicit JoiningThread(std::function<void()> f)              
+      19 +      : thread_(std::move(f)) {}                               
+      20 
+      21    JoiningThread(const JoiningThread&) = delete;
+      22    JoiningThread& operator=(const JoiningThread&) = delete;
+     ...
+      42    }
+      43  }
+      44 
+      45 +/// Shows that `threads` threads block, then that `wake` releas
+         +es them, without sleeps                                        
+      46 +/// (requirements §6.2.4):                                     
+      47 +/// 1. Starts the threads, each running `call(i)`.             
+      48 +/// 2. Spins until `all_blocked()`, which reads a wait counter 
+         +that the queue sets under its                                  
+      49 +///    mutex just before waiting. The wait releases the mutex a
+         +tomically, so from then on each                                
+      50 +///    thread is inside the wait with a false predicate and can
+         +not return on its own.                                         
+      51 +/// 3. Checks that no thread has returned (a fact at this point
+         +, not a timing guess).                                         
+      52 +/// 4. Runs `wake`, then joins every thread. A missed wake-up h
+         +angs here and ctest times out.                                 
+      53 +template <class Call, class AllBlocked, class Wake>            
+      54 +::testing::AssertionResult all_block_until_woken(std::size_t th
+         +reads, Call call,                                              
+      55 +                                                 AllBlocked all
+         +_blocked, Wake wake) {                                         
+      56 +  std::atomic<std::size_t> returned_early{0};                  
+      57 +  std::atomic<bool> woken{false};                              
+      58 +  {                                                            
+      59 +    std::vector<JoiningThread> running;                        
+      60 +    running.reserve(threads);                                  
+      61 +    for (std::size_t i = 0; i < threads; ++i) {                
+      62 +      running.emplace_back([&, i] {                            
+      63 +        call(i);                                               
+      64 +        if (!woken.load()) {                                   
+      65 +          ++returned_early;                                    
+      66 +        }                                                      
+      67 +      });                                                      
+      68 +    }                                                          
+      69 +    spin_until(all_blocked);                                   
+      70 +    woken = true;                                              
+      71 +    wake();                                                    
+      72 +  } // Joins every thread.                                     
+      73 +  if (returned_early.load() != 0) {                            
+      74 +    return ::testing::AssertionFailure()                       
+      75 +           << returned_early.load() << " thread(s) returned bef
+         +ore being woken";                                              
+      76 +  }                                                            
+      77 +  return ::testing::AssertionSuccess();                        
+      78 +}                                                              
+      79 +                                                               
+      80 +/// all_block_until_woken for one thread.                      
+      81 +template <class Call, class Blocked, class Wake>               
+      82 +::testing::AssertionResult blocks_until_woken(Call call, Blocke
+         +d blocked, Wake wake) {                                        
+      83 +  return all_block_until_woken(                                
+      84 +      1, [&](std::size_t /*unused*/) { call(); }, blocked, wake
+         +);                                                             
+      85 +}                                                              
+      86 +                                                               
+      87  } // namespace mda::test
+
+● Write(tests/unit/queue/bounded_mpsc_queue_test.cpp)
+  ⎿  Couldn't write file
+
+● Write(tests/unit/queue/spsc_ring_test.cpp)
+  ⎿  Added 97 lines, removed 101 lines
+       4 
+       5  #include <cstddef>
+       6  #include <cstdint>
+       7 +#include <numeric>                                             
+       8  #include <ostream>
+       9  #include <stdexcept>
+      10  #include <string>
+     ...
+      21  /// Long enough to defeat the small-string optimisation, so a m
+          oved-from copy would be empty.
+      22  std::string payload(std::uint64_t i) { return "payload-01234567
+          89-0123456789-" + std::to_string(i); }
+      23 
+      24 +/// Pops until the ring is empty.                              
+      25 +std::vector<std::string> drain(SpscRing<std::string>& ring) {  
+      26 +  std::vector<std::string> out;                                
+      27 +  std::string item;                                            
+      28 +  while (ring.try_pop(item)) {                                 
+      29 +    out.push_back(item);                                       
+      30 +  }                                                            
+      31 +  return out;                                                  
+      32 +}                                                              
+      33 +                                                               
+      34  // ------------------------------------------------------------
+          ---------------------------------
+      35  // Constructor.
+      36 
+      37 +/// True if the ring accepts `capacity` and reports it back; fa
+         +lse if it throws.                                              
+      38 +bool constructs_with(std::size_t capacity) {                   
+      39 +  try {                                                        
+      40 +    const SpscRing<int> ring(capacity);                        
+      41 +    return ring.capacity() == capacity;                        
+      42 +  } catch (const std::invalid_argument&) {                     
+      43 +    return false;                                              
+      44 +  }                                                            
+      45 +}                                                              
+      46 +                                                               
+      47  struct CapacityRow {
+      48    std::string name;
+      49    std::size_t capacity;
+     ...
+      55  class SpscRingCapacityTest : public ::testing::TestWithParam<Ca
+          pacityRow> {};
+      56 
+      57  TEST_P(SpscRingCapacityTest, AcceptsOnlyPowersOfTwo) {
+      37 -  const CapacityRow& r = GetParam();                           
+      38 -  if (r.valid) {                                               
+      39 -    const SpscRing<int> ring(r.capacity);                      
+      40 -    EXPECT_EQ(ring.capacity(), r.capacity);                    
+      41 -  } else {                                                     
+      42 -    EXPECT_THROW(SpscRing<int>{r.capacity}, std::invalid_argume
+         -nt);                                                           
+      43 -  }                                                            
+      58 +  EXPECT_EQ(constructs_with(GetParam().capacity), GetParam().va
+         +lid);                                                          
+      59  }
+      60 
+      61  INSTANTIATE_TEST_SUITE_P(Table, SpscRingCapacityTest,
+     ...
+      63                                             CapacityRow{"Three",
+           3, false},
+      64                                             CapacityRow{"Six", 6
+          , false},
+      65                                             CapacityRow{"OneThou
+          sand", 1000, false},
+      51 -                                           CapacityRow{"One", 1
+         -, true},                                                       
+      52 -                                           CapacityRow{"Two", 2
+         -, true},                                                       
+      66 +                                           CapacityRow{"One", 1
+         +, true}, CapacityRow{"Two", 2, true},                          
+      67                                             CapacityRow{"Default
+          16384", 16384, true}),
+      68                           [](const ::testing::TestParamInfo<Capa
+          cityRow>& info) {
+      69                             return info.param.name;
+     ...
+      72  // ------------------------------------------------------------
+          ---------------------------------
+      73  // Full and empty.
+      74 
+      61 -TEST(SpscRingTest, PopOnEmptyFails) {                          
+      75 +TEST(SpscRingTest, PopOnEmptyFailsAndLeavesOutputUntouched) {  
+      76    SpscRing<std::string> ring(4);
+      77    std::string out = "unchanged";
+      78    EXPECT_FALSE(ring.try_pop(out));
+     ...
+       90    EXPECT_EQ(rejected, payload(99)); // Not moved from: the Pen
+           dingPublishQueue contract (M3).
+       91 
+       92    std::string out;
+       79 -  ASSERT_TRUE(ring.try_pop(out));                             
+       93 +  EXPECT_TRUE(ring.try_pop(out));                             
+       94    EXPECT_EQ(out, payload(0));
+       95    EXPECT_TRUE(ring.try_push(rejected)); // One pop makes room 
+           for exactly one push.
+       82 -  EXPECT_FALSE(ring.try_push(rejected));                      
+       83 -                                                              
+       84 -  for (std::uint64_t expected : {1, 2, 3, 99}) {              
+       85 -    ASSERT_TRUE(ring.try_pop(out));                           
+       86 -    EXPECT_EQ(out, payload(expected));                        
+       87 -  }                                                           
+       88 -  EXPECT_FALSE(ring.try_pop(out));                            
+       96 +  std::string another = payload(100);                         
+       97 +  EXPECT_FALSE(ring.try_push(another));                       
+       98 +  EXPECT_EQ(drain(ring), (std::vector<std::string>{payload(1),
+          + payload(2), payload(3), payload(99)}));                      
+       99  }
+      100 
+       91 -TEST(SpscRingTest, CapacityOneAlternatesFullAndEmpty) {       
+       92 -  SpscRing<int> ring(1);                                      
+       93 -  int out = 0;                                                
+       94 -  for (int i = 0; i < 10; ++i) {                              
+       95 -    int item = i;                                             
+       96 -    ASSERT_TRUE(ring.try_push(item));                         
+       97 -    EXPECT_FALSE(ring.try_push(item));                        
+       98 -    ASSERT_TRUE(ring.try_pop(out));                           
+       99 -    EXPECT_EQ(out, i);                                        
+      100 -    EXPECT_FALSE(ring.try_pop(out));                          
+      101 -  }                                                           
+      102 -}                                                             
+      103 -                                                              
+      101  // -----------------------------------------------------------
+           ----------------------------------
+      102  // Wrap-around: the free-running counters pass many multiples 
+           of the capacity.
+      103 
+      104 +/// Pushes `batch` items then pops them, for `laps` laps, chec
+          +king order, that a full ring                                  
+      105 +/// refuses a push, and that the ring is empty after each lap.
+      106 +::testing::AssertionResult run_laps(std::size_t capacity, std:
+          +:size_t batch, int laps) {                                    
+      107 +  SpscRing<std::uint64_t> ring(capacity);                     
+      108 +  std::uint64_t pushed = 0;                                   
+      109 +  std::uint64_t popped = 0;                                   
+      110 +  std::uint64_t out = 0;                                      
+      111 +  for (int lap = 0; lap < laps; ++lap) {                      
+      112 +    for (std::size_t i = 0; i < batch; ++i) {                 
+      113 +      std::uint64_t item = pushed++;                          
+      114 +      if (!ring.try_push(item)) {                             
+      115 +        return ::testing::AssertionFailure() << "lap " << lap 
+          +<< ": push " << item << " refused";                           
+      116 +      }                                                       
+      117 +    }                                                         
+      118 +    std::uint64_t extra = 0;                                  
+      119 +    if (batch == capacity && ring.try_push(extra)) {          
+      120 +      return ::testing::AssertionFailure() << "lap " << lap <<
+          + ": push into a full ring succeeded";                         
+      121 +    }                                                         
+      122 +    for (std::size_t i = 0; i < batch; ++i) {                 
+      123 +      if (!ring.try_pop(out) || out != popped) {              
+      124 +        return ::testing::AssertionFailure() << "lap " << lap 
+          +<< ": expected " << popped;                                   
+      125 +      }                                                       
+      126 +      ++popped;                                               
+      127 +    }                                                         
+      128 +    if (ring.try_pop(out)) {                                  
+      129 +      return ::testing::AssertionFailure() << "lap " << lap <<
+          + ": ring not empty";                                          
+      130 +    }                                                         
+      131 +  }                                                           
+      132 +  return ::testing::AssertionSuccess();                       
+      133 +}                                                             
+      134 +                                                              
+      135  struct WrapRow {
+      136    std::string name;
+      137    std::size_t capacity;
+     ...
+      143  class SpscRingWrapTest : public ::testing::TestWithParam<WrapR
+           ow> {};
+      144 
+      145  TEST_P(SpscRingWrapTest, KeepsOrderAcrossLaps) {
+      118 -  const WrapRow& r = GetParam();                              
+      119 -  SpscRing<std::uint64_t> ring(r.capacity);                   
+      120 -  std::uint64_t pushed = 0;                                   
+      121 -  std::uint64_t popped = 0;                                   
+      122 -  for (int lap = 0; lap < 1000; ++lap) {                      
+      123 -    for (std::size_t i = 0; i < r.batch; ++i) {               
+      124 -      std::uint64_t item = pushed++;                          
+      125 -      ASSERT_TRUE(ring.try_push(item));                       
+      126 -    }                                                         
+      127 -    std::uint64_t out = 0;                                    
+      128 -    for (std::size_t i = 0; i < r.batch; ++i) {               
+      129 -      ASSERT_TRUE(ring.try_pop(out));                         
+      130 -      ASSERT_EQ(out, popped++);                               
+      131 -    }                                                         
+      132 -    ASSERT_FALSE(ring.try_pop(out));                          
+      133 -  }                                                           
+      146 +  EXPECT_TRUE(run_laps(GetParam().capacity, GetParam().batch, 
+          +1000));                                                       
+      147  }
+      148 
+      149  INSTANTIATE_TEST_SUITE_P(Table, SpscRingWrapTest,
+     ...
+      157  // -----------------------------------------------------------
+           ----------------------------------
+      158  // 1x1 stress: a small ring is often full and often empty. Run
+            under tsan as well.
+      159 
+      147 -TEST(SpscRingStressTest, OneProducerOneConsumerKeepsOrder) {  
+      148 -  constexpr std::uint64_t kCount = 1'000'000;                 
+      149 -  SpscRing<std::uint64_t> ring(16);                           
+      160 +/// Sends make(0..count-1) through a ring of `capacity` from t
+          +his thread to a consumer thread.                              
+      161 +/// Returns how many items arrived different from expected or 
+          +out of order.                                                 
+      162 +template <class T, class Make>                                
+      163 +std::uint64_t run_spsc_stress(std::size_t capacity, std::uint6
+          +4_t count, Make make) {                                       
+      164 +  SpscRing<T> ring(capacity);                                 
+      165    std::uint64_t mismatches = 0;
+      166    JoiningThread consumer([&] {
+      152 -    std::uint64_t out = 0;                                    
+      153 -    for (std::uint64_t expected = 0; expected < kCount;) {    
+      154 -      if (ring.try_pop(out)) {                                
+      155 -        mismatches += (out != expected) ? 1 : 0;              
+      156 -        ++expected;                                           
+      157 -      } else {                                                
+      167 +    T out{};                                                  
+      168 +    for (std::uint64_t expected = 0; expected < count;) {     
+      169 +      if (!ring.try_pop(out)) {                               
+      170          std::this_thread::yield();
+      171 +        continue;                                             
+      172        }
+      173 +      mismatches += (out == make(expected)) ? 0 : 1;          
+      174 +      ++expected;                                             
+      175      }
+      176    });
+      162 -  for (std::uint64_t i = 0; i < kCount;) {                    
+      163 -    std::uint64_t item = i;                                   
+      164 -    if (ring.try_push(item)) {                                
+      165 -      ++i;                                                    
+      166 -    } else {                                                  
+      177 +  for (std::uint64_t i = 0; i < count; ++i) {                 
+      178 +    T item = make(i);                                         
+      179 +    while (!ring.try_push(item)) { // `item` stays intact afte
+          +r each failed push.                                           
+      180        std::this_thread::yield();
+      181      }
+      182    }
+      183    consumer.join();
+      171 -  EXPECT_EQ(mismatches, 0U);                                  
+      184 +  return mismatches;                                          
+      185  }
+      186 
+      187 +TEST(SpscRingStressTest, OneProducerOneConsumerKeepsOrder) {  
+      188 +  EXPECT_EQ(run_spsc_stress<std::uint64_t>(16, 1'000'000, [](s
+          +td::uint64_t i) { return i; }), 0U);                          
+      189 +}                                                             
+      190 +                                                              
+      191  TEST(SpscRingStressTest, StringPayloadsMoveIntactAcrossThreads
+           ) {
+      175 -  constexpr std::uint64_t kCount = 100'000;                   
+      176 -  SpscRing<std::string> ring(8);                              
+      177 -  std::uint64_t mismatches = 0;                               
+      178 -  JoiningThread consumer([&] {                                
+      179 -    std::string out;                                          
+      180 -    for (std::uint64_t expected = 0; expected < kCount;) {    
+      181 -      if (ring.try_pop(out)) {                                
+      182 -        mismatches += (out != payload(expected)) ? 1 : 0;     
+      183 -        ++expected;                                           
+      184 -      } else {                                                
+      185 -        std::this_thread::yield();                            
+      186 -      }                                                       
+      187 -    }                                                         
+      188 -  });                                                         
+      189 -  for (std::uint64_t i = 0; i < kCount;) {                    
+      190 -    std::string item = payload(i);                            
+      191 -    while (!ring.try_push(item)) { // `item` is intact after e
+          -ach failed push.                                              
+      192 -      std::this_thread::yield();                              
+      193 -    }                                                         
+      194 -    ++i;                                                      
+      195 -  }                                                           
+      196 -  consumer.join();                                            
+      197 -  EXPECT_EQ(mismatches, 0U);                                  
+      192 +  EXPECT_EQ(run_spsc_stress<std::string>(8, 100'000, payload),
+          + 0U);                                                         
+      193  }
+      194 
+      195  // -----------------------------------------------------------
+           ----------------------------------
+      196  // Termination: the consumer loop from requirements §6.2.2 mus
+           t see every item pushed before
+      197  // close(), however the two threads interleave.
+      198 
+      204 -TEST(SpscRingStressTest, ConsumerSeesEveryItemPushedBeforeClos
+          -e) {                                                          
+      205 -  constexpr std::uint64_t kCount = 200'000;                   
+      206 -  SpscRing<std::uint64_t> ring(16);                           
+      199 +std::vector<std::uint64_t> run_until_closed(std::size_t capaci
+          +ty, std::uint64_t count) {                                    
+      200 +  SpscRing<std::uint64_t> ring(capacity);                     
+      201    std::vector<std::uint64_t> received;
+      208 -  received.reserve(kCount);                                   
+      202 +  received.reserve(count);                                    
+      203    JoiningThread consumer([&] {
+      204      std::uint64_t out = 0;
+      205      for (;;) {
+     ...
+      209          received.push_back(out);
+      210          ++drained;
+      211        }
+      218 -      if (closed && drained == 0) {                           
+      212 +      if (drained != 0) {                                     
+      213 +        continue;                                             
+      214 +      }                                                       
+      215 +      if (closed) {                                           
+      216          break;
+      217        }
+      221 -      if (drained == 0) {                                     
+      222 -        std::this_thread::yield();                            
+      223 -      }                                                       
+      218 +      std::this_thread::yield();                              
+      219      }
+      220    });
+      226 -  for (std::uint64_t i = 0; i < kCount;) {                    
+      221 +  for (std::uint64_t i = 0; i < count; ++i) {                 
+      222      std::uint64_t item = i;
+      228 -    if (ring.try_push(item)) {                                
+      229 -      ++i;                                                    
+      230 -    } else {                                                  
+      223 +    while (!ring.try_push(item)) {                            
+      224        std::this_thread::yield();
+      225      }
+      226    }
+      227    ring.close();
+      228    consumer.join();
+      229 +  return received;                                            
+      230 +}                                                             
+      231 
+      237 -  ASSERT_EQ(received.size(), kCount);                         
+      238 -  for (std::uint64_t i = 0; i < kCount; ++i) {                
+      239 -    ASSERT_EQ(received[i], i);                                
+      240 -  }                                                           
+      232 +TEST(SpscRingStressTest, ConsumerSeesEveryItemPushedBeforeClos
+          +e) {                                                          
+      233 +  constexpr std::uint64_t kCount = 200'000;                   
+      234 +  std::vector<std::uint64_t> expected(kCount);                
+      235 +  std::iota(expected.begin(), expected.end(), 0);             
+      236 +  EXPECT_EQ(run_until_closed(16, kCount), expected);          
+      237  }
+      238 
+      239  } // namespace
+
+● The MPSC test write was refused because my earlier script changed that file;
+  reading it, then writing again.
+
+  Read 1 file (ctrl+o to expand)
+
+● Write(tests/unit/queue/bounded_mpsc_queue_test.cpp)
+  ⎿  Added 191 lines, removed 190 lines
+       6  #include <atomic>
+       7  #include <chrono>
+       8  #include <cstddef>
+       9 +#include <cstdint>                                             
+      10  #include <ostream>
+      11  #include <stdexcept>
+      12  #include <string>
+     ...
+       15 
+       16  #include <gtest/gtest.h>
+       17 
+       17 -// How the blocking tests show that a thread is blocked, witho
+          -ut sleeps (requirements §6.2.4):                              
+       18 -// the queue sets waiting_producers() / consumer_waiting() und
+          -er its mutex right before it                                  
+       19 -// waits, and the wait releases the mutex atomically. Once the
+          - test sees the counter, the                                   
+       20 -// thread is inside the wait with a false predicate, so it can
+          -not return until the test changes                             
+       21 -// the queue. The test then checks that the thread has not fin
+          -ished, acts, and joins.                                       
+       18 +// The blocking tests show that a thread is blocked without sl
+          +eeps: see all_block_until_woken in                            
+       19 +// thread_helpers.hpp and requirements §6.2.4.                
+       20 
+       21  namespace mda {
+       22 +namespace {                                                   
+       23 
+       25 -/// GoogleTest printer, found by ADL (so it must be in PopStat
+          -us's namespace, not anonymous).                               
+       26 -void PrintTo(PopStatus s, std::ostream* os) {                 
+       24 +using test::all_block_until_woken;                            
+       25 +using test::blocks_until_woken;                               
+       26 +using test::JoiningThread;                                    
+       27 +using namespace std::chrono_literals;                         
+       28 +                                                              
+       29 +const char* to_string(PopStatus s) {                          
+       30    switch (s) {
+       31    case PopStatus::kItems:
+       29 -    *os << "kItems";                                          
+       30 -    return;                                                   
+       32 +    return "kItems";                                          
+       33    case PopStatus::kTimeout:
+       32 -    *os << "kTimeout";                                        
+       33 -    return;                                                   
+       34 +    return "kTimeout";                                        
+       35    case PopStatus::kClosed:
+       35 -    *os << "kClosed";                                         
+       36 -    return;                                                   
+       36 +    return "kClosed";                                         
+       37    }
+       38 -  *os << "?";                                                 
+       38 +  return "?";                                                 
+       39  }
+       40 
+       41 -namespace {                                                   
+       41 +/// What one pop call returned, so a test checks status and it
+          +ems with one comparison.                                      
+       42 +struct Batch {                                                
+       43 +  PopStatus status;                                           
+       44 +  std::vector<int> items;                                     
+       45 +};                                                            
+       46 
+       43 -using test::JoiningThread;                                    
+       44 -using test::spin_until;                                       
+       45 -using namespace std::chrono_literals;                         
+       47 +bool operator==(const Batch& a, const Batch& b) {             
+       48 +  return a.status == b.status && a.items == b.items;          
+       49 +}                                                             
+       50 
+       51 +void PrintTo(const Batch& b, std::ostream* os) {              
+       52 +  *os << to_string(b.status) << " " << ::testing::PrintToStrin
+          +g(b.items);                                                   
+       53 +}                                                             
+       54 
+       55 +Batch take_wait(BoundedMpscQueue<int>& q, std::size_t max) {  
+       56 +  Batch b{PopStatus::kItems, {}};                             
+       57 +  b.status = q.pop_batch(b.items, max);                       
+       58 +  return b;                                                   
+       59 +}                                                             
+       60 +                                                              
+       61 +Batch take_for(BoundedMpscQueue<int>& q, std::size_t max, std:
+          +:chrono::nanoseconds timeout) {                               
+       62 +  Batch b{PopStatus::kItems, {}};                             
+       63 +  b.status = q.pop_batch_for(b.items, max, timeout);          
+       64 +  return b;                                                   
+       65 +}                                                             
+       66 +                                                              
+       67 +Batch take_now(BoundedMpscQueue<int>& q, std::size_t max) { re
+          +turn take_for(q, max, 0ns); }                                 
+       68 +                                                              
+       69 +/// Pushes every value; returns false if any push failed. Neve
+          +r blocks if they fit.                                         
+       70 +bool fill(BoundedMpscQueue<int>& q, const std::vector<int>& va
+          +lues) {                                                       
+       71 +  bool ok = true;                                             
+       72 +  for (const int v : values) {                                
+       73 +    ok = q.push(int{v}) && ok;                                
+       74 +  }                                                           
+       75 +  return ok;                                                  
+       76 +}                                                             
+       77 +                                                              
+       78  // -----------------------------------------------------------
+           ----------------------------------
+       79  // Single-threaded scenario table. Every row avoids a blocking
+            call that nothing could wake.
+       80 
+       51 -enum class Op { kPush, kPop, kPopNow, kClose };               
+       81 +enum class Op : std::uint8_t { kPush, kPop, kPopNow, kClose };
+       82 
+       83  struct Step {
+       84    Op op;
+       55 -  int value;               ///< kPush: the item.              
+       56 -  std::size_t max;         ///< kPop / kPopNow: batch limit.  
+       57 -  bool push_ok;            ///< kPush: expected result.       
+       58 -  PopStatus status;        ///< kPop / kPopNow: expected resul
+          -t.                                                            
+       59 -  std::vector<int> items;  ///< kPop / kPopNow: expected batch
+          -.                                                             
+       85 +  int value;       ///< kPush: the item.                      
+       86 +  std::size_t max; ///< kPop / kPopNow: batch limit.          
+       87 +  bool push_ok;    ///< kPush: expected result.               
+       88 +  Batch expected;  ///< kPop / kPopNow: expected result.      
+       89  };
+       90 
+       62 -Step push(int value, bool ok = true) { return {Op::kPush, valu
+          -e, 0, ok, PopStatus::kItems, {}}; }                           
+       91 +Step push(int value, bool ok = true) { return {Op::kPush, valu
+          +e, 0, ok, {PopStatus::kItems, {}}}; }                         
+       92  /// Blocking pop_batch. Only used where the queue is non-empty
+            or closed.
+       93  Step pop(std::size_t max, PopStatus status, std::vector<int> i
+           tems = {}) {
+       65 -  return {Op::kPop, 0, max, false, status, std::move(items)}; 
+       94 +  return {Op::kPop, 0, max, false, {status, std::move(items)}}
+          +;                                                             
+       95  }
+       96  /// pop_batch_for with a zero timeout: never waits.
+       97  Step pop_now(std::size_t max, PopStatus status, std::vector<in
+           t> items = {}) {
+       69 -  return {Op::kPopNow, 0, max, false, status, std::move(items)
+          -};                                                            
+       98 +  return {Op::kPopNow, 0, max, false, {status, std::move(items
+          +)}};                                                          
+       99  }
+       71 -Step close_queue() { return {Op::kClose, 0, 0, false, PopStatu
+          -s::kItems, {}}; }                                             
+      100 +Step close_queue() { return {Op::kClose, 0, 0, false, {PopStat
+          +us::kItems, {}}}; }                                           
+      101 
+      102 +/// Runs one step. `out` is shared across the row's steps, so 
+          +every pop also checks that the                                
+      103 +/// queue clears it first.                                    
+      104 +::testing::AssertionResult run_step(BoundedMpscQueue<int>& q, 
+          +std::vector<int>& out,                                        
+      105 +                                    const Step& step) {       
+      106 +  switch (step.op) {                                          
+      107 +  case Op::kPush: {                                           
+      108 +    const bool ok = q.push(int{step.value});                  
+      109 +    if (ok != step.push_ok) {                                 
+      110 +      return ::testing::AssertionFailure() << "push(" << step.
+          +value << ") returned " << ok;                                 
+      111 +    }                                                         
+      112 +    return ::testing::AssertionSuccess();                     
+      113 +  }                                                           
+      114 +  case Op::kPop:                                              
+      115 +  case Op::kPopNow: {                                         
+      116 +    const PopStatus status =                                  
+      117 +        step.op == Op::kPop ? q.pop_batch(out, step.max) : q.p
+          +op_batch_for(out, step.max, 0ns);                             
+      118 +    const Batch got{status, out};                             
+      119 +    if (!(got == step.expected)) {                            
+      120 +      return ::testing::AssertionFailure() << "got " << ::test
+          +ing::PrintToString(got) << ", want "                          
+      121 +                                           << ::testing::Print
+          +ToString(step.expected);                                      
+      122 +    }                                                         
+      123 +    return ::testing::AssertionSuccess();                     
+      124 +  }                                                           
+      125 +  case Op::kClose:                                            
+      126 +    q.close();                                                
+      127 +    return ::testing::AssertionSuccess();                     
+      128 +  }                                                           
+      129 +  return ::testing::AssertionFailure() << "unknown op";       
+      130 +}                                                             
+      131 +                                                              
+      132  struct Scenario {
+      133    std::string name;
+      134    std::size_t capacity;
+     ...
+      142  TEST_P(MpscScenarioTest, Steps) {
+      143    const Scenario& s = GetParam();
+      144    BoundedMpscQueue<int> q(s.capacity);
+       86 -  // One output vector for the whole row, so every pop also ch
+          -ecks that `out` is cleared first.                             
+       87 -  std::vector<int> out{-1, -2, -3};                           
+      145 +  std::vector<int> out{-1, -2, -3}; // Stale contents that eve
+          +ry pop must clear.                                            
+      146    for (std::size_t i = 0; i < s.steps.size(); ++i) {
+       89 -    const Step& step = s.steps[i];                            
+       90 -    SCOPED_TRACE("step " + std::to_string(i));                
+       91 -    switch (step.op) {                                        
+       92 -    case Op::kPush: {                                         
+       93 -      int item = step.value;                                  
+       94 -      EXPECT_EQ(q.push(std::move(item)), step.push_ok);       
+       95 -      break;                                                  
+       96 -    }                                                         
+       97 -    case Op::kPop:                                            
+       98 -      EXPECT_EQ(q.pop_batch(out, step.max), step.status);     
+       99 -      EXPECT_EQ(out, step.items);                             
+      100 -      break;                                                  
+      101 -    case Op::kPopNow:                                         
+      102 -      EXPECT_EQ(q.pop_batch_for(out, step.max, 0ns), step.stat
+          -us);                                                          
+      103 -      EXPECT_EQ(out, step.items);                             
+      104 -      break;                                                  
+      105 -    case Op::kClose:                                          
+      106 -      q.close();                                              
+      107 -      break;                                                  
+      108 -    }                                                         
+      147 +    EXPECT_TRUE(run_step(q, out, s.steps[i])) << "step " << i;
+      148    }
+      149  }
+      150 
+     ...
+      155                   {push(1), push(2), push(3), pop(10, PopStatus
+           ::kItems, {1, 2, 3}),
+      156                    pop_now(10, PopStatus::kTimeout)}},
+      157          Scenario{"MaxLimitsBatch", 8,
+      119 -                 {push(1), push(2), push(3), push(4), push(5),
+      120 -                  pop(2, PopStatus::kItems, {1, 2}), pop(2, Po
+          -pStatus::kItems, {3, 4}),                                     
+      121 -                  pop(2, PopStatus::kItems, {5})}},           
+      158 +                 {push(1), push(2), push(3), push(4), push(5),
+          + pop(2, PopStatus::kItems, {1, 2}),                           
+      159 +                  pop(2, PopStatus::kItems, {3, 4}), pop(2, Po
+          +pStatus::kItems, {5})}},                                      
+      160          Scenario{"FillToCapacityThenDrain", 3,
+      123 -                 {push(1), push(2), push(3), pop_now(8, PopSta
+          -tus::kItems, {1, 2, 3}),                                      
+      124 -                  push(4), pop_now(8, PopStatus::kItems, {4})}
+          -},                                                            
+      161 +                 {push(1), push(2), push(3), pop_now(8, PopSta
+          +tus::kItems, {1, 2, 3}), push(4),                             
+      162 +                  pop_now(8, PopStatus::kItems, {4})}},       
+      163          Scenario{"EmptyOpenQueueTimesOut", 4,
+      164                   {pop_now(4, PopStatus::kTimeout), push(7), po
+           p_now(4, PopStatus::kItems, {7}),
+      165                    pop_now(4, PopStatus::kTimeout)}},
+     ...
+      198 
+      199  TEST(BoundedMpscQueueBlockingTest, ConsumerBlocksWhenEmptyWoke
+           nByPush) {
+      200    BoundedMpscQueue<int> q(4);
+      163 -  std::atomic<bool> returned{false};                          
+      164 -  std::vector<int> out;                                       
+      165 -  PopStatus status{};                                         
+      166 -  JoiningThread consumer([&] {                                
+      167 -    status = q.pop_batch(out, 8);                             
+      168 -    returned = true;                                          
+      169 -  });                                                         
+      170 -  spin_until([&] { return q.consumer_waiting(); });           
+      171 -  EXPECT_FALSE(returned.load());                              
+      172 -  EXPECT_TRUE(q.push(42));                                    
+      173 -  consumer.join();                                            
+      174 -  EXPECT_EQ(status, PopStatus::kItems);                       
+      175 -  EXPECT_EQ(out, std::vector<int>{42});                       
+      201 +  Batch got{};                                                
+      202 +  bool pushed = false;                                        
+      203 +  EXPECT_TRUE(blocks_until_woken([&] { got = take_wait(q, 8); 
+          +},                                                            
+      204 +                                 [&] { return q.consumer_waiti
+          +ng(); },                                                      
+      205 +                                 [&] { pushed = q.push(42); })
+          +);                                                            
+      206 +  EXPECT_TRUE(pushed);                                        
+      207 +  EXPECT_EQ(got, (Batch{PopStatus::kItems, {42}}));           
+      208    EXPECT_FALSE(q.consumer_waiting());
+      209  }
+      210 
+      211  TEST(BoundedMpscQueueBlockingTest, ConsumerBlocksWhenEmptyWoke
+           nByClose) {
+      212    BoundedMpscQueue<int> q(4);
+      181 -  std::atomic<bool> returned{false};                          
+      182 -  std::vector<int> out;                                       
+      183 -  PopStatus status{};                                         
+      184 -  JoiningThread consumer([&] {                                
+      185 -    status = q.pop_batch(out, 8);                             
+      186 -    returned = true;                                          
+      187 -  });                                                         
+      188 -  spin_until([&] { return q.consumer_waiting(); });           
+      189 -  EXPECT_FALSE(returned.load());                              
+      190 -  q.close();                                                  
+      191 -  consumer.join();                                            
+      192 -  EXPECT_EQ(status, PopStatus::kClosed);                      
+      193 -  EXPECT_TRUE(out.empty());                                   
+      213 +  Batch got{};                                                
+      214 +  EXPECT_TRUE(blocks_until_woken([&] { got = take_wait(q, 8); 
+          +},                                                            
+      215 +                                 [&] { return q.consumer_waiti
+          +ng(); }, [&] { q.close(); }));                                
+      216 +  EXPECT_EQ(got, (Batch{PopStatus::kClosed, {}}));            
+      217  }
+      218 
+      219  TEST(BoundedMpscQueueBlockingTest, TimedPopWokenByPushBeforeDe
+           adline) {
+      220    BoundedMpscQueue<int> q(4);
+      198 -  std::atomic<bool> returned{false};                          
+      199 -  std::vector<int> out;                                       
+      200 -  PopStatus status{};                                         
+      201 -  JoiningThread consumer([&] {                                
+      202 -    status = q.pop_batch_for(out, 8, 60s); // kItems proves it
+          - was woken, not timed out.                                    
+      203 -    returned = true;                                          
+      204 -  });                                                         
+      205 -  spin_until([&] { return q.consumer_waiting(); });           
+      206 -  EXPECT_FALSE(returned.load());                              
+      207 -  EXPECT_TRUE(q.push(7));                                     
+      208 -  consumer.join();                                            
+      209 -  EXPECT_EQ(status, PopStatus::kItems);                       
+      210 -  EXPECT_EQ(out, std::vector<int>{7});                        
+      221 +  Batch got{};                                                
+      222 +  bool pushed = false;                                        
+      223 +  // kItems (not kTimeout) proves the wait ended because of th
+          +e push.                                                       
+      224 +  EXPECT_TRUE(blocks_until_woken([&] { got = take_for(q, 8, 60
+          +s); },                                                        
+      225 +                                 [&] { return q.consumer_waiti
+          +ng(); },                                                      
+      226 +                                 [&] { pushed = q.push(7); }))
+          +;                                                             
+      227 +  EXPECT_TRUE(pushed);                                        
+      228 +  EXPECT_EQ(got, (Batch{PopStatus::kItems, {7}}));            
+      229  }
+      230 
+      231  TEST(BoundedMpscQueueBlockingTest, TimedPopWokenByClose) {
+      232    BoundedMpscQueue<int> q(4);
+      215 -  std::vector<int> out;                                       
+      216 -  PopStatus status{};                                         
+      217 -  JoiningThread consumer([&] { status = q.pop_batch_for(out, 8
+          -, 60s); });                                                   
+      218 -  spin_until([&] { return q.consumer_waiting(); });           
+      219 -  q.close();                                                  
+      220 -  consumer.join();                                            
+      221 -  EXPECT_EQ(status, PopStatus::kClosed);                      
+      233 +  Batch got{};                                                
+      234 +  EXPECT_TRUE(blocks_until_woken([&] { got = take_for(q, 8, 60
+          +s); },                                                        
+      235 +                                 [&] { return q.consumer_waiti
+          +ng(); }, [&] { q.close(); }));                                
+      236 +  EXPECT_EQ(got, (Batch{PopStatus::kClosed, {}}));            
+      237  }
+      238 
+      239  TEST(BoundedMpscQueueBlockingTest, TimedPopTimesOutWhenNothing
+           Arrives) {
+      240    BoundedMpscQueue<int> q(4);
+      226 -  std::vector<int> out;                                       
+      227 -  EXPECT_EQ(q.pop_batch_for(out, 8, 1ms), PopStatus::kTimeout)
+          -;                                                             
+      228 -  EXPECT_TRUE(out.empty());                                   
+      241 +  EXPECT_EQ(take_for(q, 8, 1ms), (Batch{PopStatus::kTimeout, {
+          +}}));                                                         
+      242    EXPECT_FALSE(q.consumer_waiting());
+      243  }
+      244 
+     ...
+      247 
+      248  TEST(BoundedMpscQueueBlockingTest, ProducerBlocksWhenFullWoken
+           ByPop) {
+      249    BoundedMpscQueue<int> q(2);
+      237 -  ASSERT_TRUE(q.push(1));                                     
+      238 -  ASSERT_TRUE(q.push(2));                                     
+      239 -  std::atomic<bool> returned{false};                          
+      240 -  bool ok = false;                                            
+      241 -  JoiningThread producer([&] {                                
+      242 -    ok = q.push(3);                                           
+      243 -    returned = true;                                          
+      244 -  });                                                         
+      245 -  spin_until([&] { return q.waiting_producers() == 1; });     
+      246 -  EXPECT_FALSE(returned.load());                              
+      247 -                                                              
+      248 -  std::vector<int> out;                                       
+      249 -  EXPECT_EQ(q.pop_batch(out, 1), PopStatus::kItems);          
+      250 -  EXPECT_EQ(out, std::vector<int>{1});                        
+      251 -  producer.join();                                            
+      252 -  EXPECT_TRUE(ok);                                            
+      250 +  ASSERT_TRUE(fill(q, {1, 2}));                               
+      251 +  bool pushed = false;                                        
+      252 +  Batch popped{};                                             
+      253 +  EXPECT_TRUE(blocks_until_woken([&] { pushed = q.push(3); }, 
+      254 +                                 [&] { return q.waiting_produc
+          +ers() == 1; },                                                
+      255 +                                 [&] { popped = take_wait(q, 1
+          +); }));                                                       
+      256 +  EXPECT_TRUE(pushed);                                        
+      257 +  EXPECT_EQ(popped, (Batch{PopStatus::kItems, {1}}));         
+      258    EXPECT_EQ(q.waiting_producers(), 0U);
+      254 -  EXPECT_EQ(q.pop_batch_for(out, 8, 0ns), PopStatus::kItems); 
+      255 -  EXPECT_EQ(out, (std::vector<int>{2, 3})); // The blocked ite
+          -m lands after the earlier ones.                               
+      259 +  // The blocked item lands after the ones already queued.    
+      260 +  EXPECT_EQ(take_now(q, 8), (Batch{PopStatus::kItems, {2, 3}})
+          +);                                                            
+      261  }
+      262 
+      263  TEST(BoundedMpscQueueBlockingTest, ProducerBlocksWhenFullWoken
+           ByClose) {
+      264    BoundedMpscQueue<int> q(2);
+      260 -  ASSERT_TRUE(q.push(1));                                     
+      261 -  ASSERT_TRUE(q.push(2));                                     
+      262 -  std::atomic<bool> returned{false};                          
+      263 -  bool ok = true;                                             
+      264 -  JoiningThread producer([&] {                                
+      265 -    ok = q.push(3);                                           
+      266 -    returned = true;                                          
+      267 -  });                                                         
+      268 -  spin_until([&] { return q.waiting_producers() == 1; });     
+      269 -  EXPECT_FALSE(returned.load());                              
+      270 -                                                              
+      271 -  q.close();                                                  
+      272 -  producer.join();                                            
+      273 -  EXPECT_FALSE(ok); // Woken by close: not enqueued (DD-20, Q3
+          -).                                                            
+      274 -  std::vector<int> out;                                       
+      275 -  EXPECT_EQ(q.pop_batch(out, 8), PopStatus::kItems);          
+      276 -  EXPECT_EQ(out, (std::vector<int>{1, 2}));                   
+      277 -  EXPECT_EQ(q.pop_batch(out, 8), PopStatus::kClosed);         
+      265 +  ASSERT_TRUE(fill(q, {1, 2}));                               
+      266 +  bool pushed = true;                                         
+      267 +  EXPECT_TRUE(blocks_until_woken([&] { pushed = q.push(3); }, 
+      268 +                                 [&] { return q.waiting_produc
+          +ers() == 1; }, [&] { q.close(); }));                          
+      269 +  EXPECT_FALSE(pushed); // Woken by close: not enqueued (DD-20
+          +, Q3).                                                        
+      270 +  EXPECT_EQ(take_wait(q, 8), (Batch{PopStatus::kItems, {1, 2}}
+          +));                                                           
+      271 +  EXPECT_EQ(take_wait(q, 8), (Batch{PopStatus::kClosed, {}}));
+      272  }
+      273 
+      274  TEST(BoundedMpscQueueBlockingTest, OnePopBatchWakesAllBlockedP
+           roducers) {
+      281 -  constexpr int kProducers = 4;                               
+      275 +  constexpr std::size_t kProducers = 4;                       
+      276    BoundedMpscQueue<int> q(kProducers);
+      283 -  for (int i = 0; i < kProducers; ++i) {                      
+      284 -    ASSERT_TRUE(q.push(int{i}));                              
+      285 -  }                                                           
+      286 -  std::atomic<int> succeeded{0};                              
+      287 -  std::vector<JoiningThread> producers;                       
+      288 -  producers.reserve(kProducers);                              
+      289 -  for (int i = 0; i < kProducers; ++i) {                      
+      290 -    producers.emplace_back([&q, &succeeded, i] {              
+      291 -      if (q.push(10 + i)) {                                   
+      292 -        ++succeeded;                                          
+      293 -      }                                                       
+      294 -    });                                                       
+      295 -  }                                                           
+      296 -  spin_until([&] { return q.waiting_producers() == static_cast
+          -<std::size_t>(kProducers); });                                
+      297 -  EXPECT_EQ(succeeded.load(), 0);                             
+      298 -                                                              
+      299 -  std::vector<int> out;                                       
+      300 -  EXPECT_EQ(q.pop_batch(out, kProducers), PopStatus::kItems); 
+          -// Frees every slot at once.                                  
+      301 -  EXPECT_EQ(out, (std::vector<int>{0, 1, 2, 3}));             
+      302 -  for (auto& p : producers) {                                 
+      303 -    p.join(); // Would hang if only one producer were notified
+          -.                                                             
+      304 -  }                                                           
+      277 +  ASSERT_TRUE(fill(q, {0, 1, 2, 3}));                         
+      278 +  std::atomic<std::size_t> succeeded{0};                      
+      279 +  Batch popped{};                                             
+      280 +  // One pop frees every slot. If it notified only one produce
+          +r, the join inside the helper                                 
+      281 +  // would hang on the others and ctest would time out.       
+      282 +  EXPECT_TRUE(all_block_until_woken(                          
+      283 +      kProducers,                                             
+      284 +      [&](std::size_t i) {                                    
+      285 +        if (q.push(10 + static_cast<int>(i))) {               
+      286 +          ++succeeded;                                        
+      287 +        }                                                     
+      288 +      },                                                      
+      289 +      [&] { return q.waiting_producers() == kProducers; },    
+      290 +      [&] { popped = take_wait(q, kProducers); }));           
+      291 +  EXPECT_EQ(popped, (Batch{PopStatus::kItems, {0, 1, 2, 3}}));
+      292    EXPECT_EQ(succeeded.load(), kProducers);
+      306 -  EXPECT_EQ(q.pop_batch(out, 8), PopStatus::kItems);          
+      307 -  std::sort(out.begin(), out.end()); // Producers race, so the
+          -ir order is arbitrary.                                        
+      308 -  EXPECT_EQ(out, (std::vector<int>{10, 11, 12, 13}));         
+      293 +  Batch rest = take_now(q, 8);                                
+      294 +  std::sort(rest.items.begin(), rest.items.end()); // Producer
+          +s race, so order is arbitrary.                                
+      295 +  EXPECT_EQ(rest, (Batch{PopStatus::kItems, {10, 11, 12, 13}})
+          +);                                                            
+      296  }
+      297 
+      298  // -----------------------------------------------------------
+           ----------------------------------
+      299  // N-producer stress: a small capacity makes producers block o
+           ften. Run under tsan as well.
+      300 
+      314 -TEST(BoundedMpscQueueStressTest, ManyProducersKeepPerProducerO
+          -rderAndLoseNothing) {                                         
+      315 -  constexpr std::size_t kProducers = 4;                       
+      316 -  constexpr std::size_t kPerProducer = 50'000;                
+      301 +struct StressResult {                                         
+      302 +  std::size_t received = 0;                                   
+      303 +  std::size_t out_of_order = 0;                               
+      304 +  std::size_t failed_pushes = 0;                              
+      305 +  std::vector<std::size_t> per_producer; ///< Items received i
+          +n order from each producer.                                   
+      306 +};                                                            
+      307 +                                                              
+      308 +StressResult run_mpsc_stress(std::size_t producers, std::size_
+          +t per_producer,                                               
+      309 +                             std::size_t capacity) {          
+      310    using Item = std::pair<std::size_t, std::size_t>; // (produc
+           er, sequence)
+      318 -  BoundedMpscQueue<Item> q(64);                               
+      311 +  BoundedMpscQueue<Item> q(capacity);                         
+      312 +  StressResult r;                                             
+      313 +  r.per_producer.assign(producers, 0);                        
+      314 +  std::atomic<std::size_t> failed{0};                         
+      315 
+      320 -  std::vector<std::size_t> next(kProducers, 0); // Consumer-si
+          -de expected sequence per producer.                            
+      321 -  std::size_t received = 0;                                   
+      322 -  bool in_order = true;                                       
+      316    JoiningThread consumer([&] {
+      317      std::vector<Item> batch;
+      318      while (q.pop_batch(batch, 512) != PopStatus::kClosed) {
+      319        for (const auto& [producer, seq] : batch) {
+      327 -        in_order = in_order && producer < kProducers && seq ==
+          - next[producer];                                              
+      328 -        if (producer < kProducers) {                          
+      329 -          next[producer] = seq + 1;                           
+      320 +        ++r.received;                                         
+      321 +        if (producer >= producers || seq != r.per_producer[pro
+          +ducer]) {                                                     
+      322 +          ++r.out_of_order;                                   
+      323 +          continue;                                           
+      324          }
+      331 -        ++received;                                           
+      325 +        ++r.per_producer[producer];                           
+      326        }
+      327      }
+      328    });
+      335 -                                                              
+      329    {
+      337 -    std::vector<JoiningThread> producers;                     
+      338 -    producers.reserve(kProducers);                            
+      339 -    for (std::size_t p = 0; p < kProducers; ++p) {            
+      340 -      producers.emplace_back([&q, p] {                        
+      341 -        for (std::size_t i = 0; i < kPerProducer; ++i) {      
+      342 -          EXPECT_TRUE(q.push(Item{p, i}));                    
+      330 +    std::vector<JoiningThread> running;                       
+      331 +    running.reserve(producers);                               
+      332 +    for (std::size_t p = 0; p < producers; ++p) {             
+      333 +      running.emplace_back([&q, &failed, p, per_producer] {   
+      334 +        for (std::size_t i = 0; i < per_producer; ++i) {      
+      335 +          if (!q.push(Item{p, i})) {                          
+      336 +            ++failed;                                         
+      337 +          }                                                   
+      338          }
+      339        });
+      340      }
+      346 -  } // Producers joined here.                                 
+      341 +  } // Producers joined here, before close (the shutdown order
+          + of requirements §7).                                         
+      342    q.close();
+      343    consumer.join();
+      344 +  r.failed_pushes = failed.load();                            
+      345 +  return r;                                                   
+      346 +}                                                             
+      347 
+      350 -  EXPECT_TRUE(in_order);                                      
+      351 -  EXPECT_EQ(received, kProducers * kPerProducer);             
+      352 -  for (std::size_t p = 0; p < kProducers; ++p) {              
+      353 -    EXPECT_EQ(next[p], kPerProducer) << "producer " << p;     
+      354 -  }                                                           
+      348 +TEST(BoundedMpscQueueStressTest, ManyProducersKeepPerProducerO
+          +rderAndLoseNothing) {                                         
+      349 +  constexpr std::size_t kProducers = 4;                       
+      350 +  constexpr std::size_t kPerProducer = 50'000;                
+      351 +  const StressResult r = run_mpsc_stress(kProducers, kPerProdu
+          +cer, 64);                                                     
+      352 +  EXPECT_EQ(r.failed_pushes, 0U);                             
+      353 +  EXPECT_EQ(r.out_of_order, 0U);                              
+      354 +  EXPECT_EQ(r.received, kProducers * kPerProducer);           
+      355 +  EXPECT_EQ(r.per_producer, std::vector<std::size_t>(kProducer
+          +s, kPerProducer));                                            
+      356  }
+      357 
+      358  } // namespace
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● One finding left: the ring's full/empty test is still over the complexity
+  limit. I'm splitting it in two with a small helper.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Tidy and format are clean, and debug passes 194/194. Now all presets, Clang,
+  and 20 repeated tsan runs of the queue tests.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 194 tests pass across debug, ASan, TSan, release and Clang, with the TSan
+  stress tests each finishing in under half a second. Next I'll run a mutation
+  check by breaking the code in three ways to see which tests catch each break.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All three mutations were caught and the files are restored. Mutation 2 tested
+  push-after-close instead of a blocked producer, so I'm running the exact
+  alternative next, plus checking that mutation 3 failed on a tsan race rather
+  than a value mismatch. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All four breaks were caught, and the code is restored (194/194 under tsan).
+  Now the docs: §6.2 has to reflect the std::vector change and the final test
+  list, then learnings and the review log.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Adding the M4 learnings.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the M4 section of the review log.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Updating the #46 log entry to match what was done.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've implemented M4 as designed. All checks pass, and nothing is committed
+  yet.
+
+  One change from what you approved (Q5). clang-tidy treats std::unique_ptr<T[]>
+  as a C-style array, so the ring's slots are a std::vector<T> instead. It is
+  created once and never resized. That is the same decision (slots built up
+  front, no manual lifetime management), not the placement-new alternative.
+  std::vector<bool> packs its elements into shared bytes, so two threads writing
+  neighbouring slots would race. A static_assert rejects SpscRing<bool>. I
+  recorded this in §6.2.3 and DD-20 instead of suppressing the warning with
+  NOLINT. If you prefer, I can go back to unique_ptr<T[]> with a justified
+  NOLINT.
+
+  What's new
+  - bounded_mpsc_queue.hpp and spsc_ring.hpp follow the §6.2 pseudocode.
+  - A new header-only mda_queue CMake target, which the tests link.
+  - Tests in tests/unit/queue/. Each blocking test waits until it sees the
+    queue's wait counter before acting, so no test relies on a sleep. The shared
+    helper for this is all_block_until_woken in thread_helpers.hpp.
+    - MPSC: an 8-row scenario table, including drain after close; blocking when
+      empty (woken by push or close, with and without a timeout); blocking when
+      full (woken by pop or close); one batch pop waking all four blocked
+      producers; and a stress test with 4 producers × 50,000 items.
+    - Ring: a capacity table; full/empty, including that a failed try_push
+      leaves the item intact; a wrap-around table; and three stress tests
+      between one producer and one consumer (ordering, string payloads, and
+      termination after close).
+
+  Checks
+  - All 194 tests pass on debug, release, asan, tsan and a Clang build, with no
+    warnings.
+  - The queue tests passed 20 repeated runs under tsan.
+  - clang-format and clang-tidy are clean.
+  - I broke the code on purpose four times, one at a time, and restored it after
+    each run. Every break was caught:
+    - notify_one instead of notify_all: two tests hang and ctest times out.
+    - A blocked producer ignoring close: its test hangs.
+    - Accepting a push after close: three table rows fail.
+    - A relaxed instead of release store in the ring: tsan reports a data race,
+      even though every value still arrived correctly on x86.
+
+  Records: prompts #45–#46 are in the prompt log, along with DD-20, the M4
+  section of the review log (its "My review" part is left for you), and 8 new
+  learnings.
+
+  Open concerns, all minor:
+  - pop_batch with max == 0 is only checked by an assert.
+  - A timeout large enough to overflow the deadline isn't guarded.
+  - Nothing enforces at run time that the ring has exactly one producer and one
+    consumer.
+
+  The aggregator (M5) always passes 512 and 1 ms, so the first two don't arise
+  in practice.
+
+  Proposed commits (no tag, no push):
+  1. docs: add queue design and decisions (requirements §6.2)
+  2. build: add header-only mda_queue target
+  3. feat(queue): add BoundedMpscQueue
+  4. feat(queue): add SpscRing
+  5. test(queue): add MPSC and SPSC ring tests
+  6. docs: update learnings and time log for M4, which records the measured AI
+     time and total time up to your approval
+  7. docs(ai-usage): record M4
+
+  Shall I make these seven commits now?
+
+❯ yes, commit M4.
+
+● Measuring M4 time from the session file first.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● M4 took 15 min of AI time (2.4 min design, 12.5 min implementation) and 2 h 38
+  min in total (10:57 to 13:35 UTC). Updating the time log, the prompt log and
+  the review log.
+
+  Ran 1 shell command (ctrl+o to expand)
+● Now the seven commits, checking that the tree builds after each code commit.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● M4 is committed as seven commits, from 4eb4861 to 0ce45e2, and the working
+  tree is clean. The tree built after the CMake target commit, and all 194 tests
+  passed after the test commit. The two header commits add headers nothing
+  includes yet, so the test commit is the first build that compiles them.
+
+  - Time: M4 took 15 min of AI time and 2 h 38 min in total. The project total
+    is now about 8.8 h.
+  - Records: the prompt log has #45–#47. The review log's "My review" says you
+    reviewed the design and approved the commit; it doesn't claim you reviewed
+    the code.
+  - Not done yet: nothing is tagged or pushed. When you end the session, export
+    the transcript (/export) to ai-usage/transcripts/session-04.txt.
+
+  Do you want me to tag m4 and push main with the tag?
+
+❯ yes tag m4 and push
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I tagged m4 and pushed main (now at 0ce45e2) and the tag. main is in sync with
+  origin/main.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The m4 tag and main are both pushed to GitHub, so M4 is finished.
+
+  I logged this prompt as #48 in the prompt log. It isn't committed yet. It will
+  go in with the session-4 transcript when you run /export to
+  ai-usage/transcripts/session-04.txt, as we did for #43–#44. M5 (the aggregator
+  engine) is next, and I'll wait for you to start it.

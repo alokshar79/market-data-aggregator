@@ -353,3 +353,21 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** measured M4 from the session file: AI time 15 min (design 2 min, implementation 12 min), total 2 h 38 min (first prompt 10:57:26 → commit approval 13:35:26 UTC). Added the time-log row (total so far ~8.8 h) and completed "My review". Committed M4 as seven commits: queue design, `mda_queue` target, `BoundedMpscQueue`, `SpscRing`, tests, learnings and time log, and this AI-usage record. Checked that each code commit builds on its own. No tag and no push.
 **Outcome:** accepted.
+
+### #48 — 2026-12-14 — Tag m4 and push
+> yes tag m4 and push
+
+**AI response:** tagged `m4` and pushed `main` (`0ce45e2`) and the tag. This entry is committed with the session-4 transcript.
+**Outcome:** accepted.
+
+### #49 — 2026-12-14 — Transcript exported; starter prompt for M5
+> exported into ai-usage/transcripts/session-04.txt. give me prompt for M5.
+
+**AI response:** checked `session-04.txt`. It had no emails, home-directory paths, account ids or names, so nothing was removed. Prompts #45–#48 are all present. This prompt came after the export, so only this log records it. Gave a starter prompt for M5 (session 5), asking again for the design in the requirements doc before code. Asked whether to commit and push the transcript with entries #48 and #49.
+**Outcome:** accepted.
+
+### #50 — 2026-12-14 — Commit the session-4 transcript and push
+> yes commit the transcript and push
+
+**AI response:** committed `ai-usage/transcripts/session-04.txt` (no personal data found) together with prompt-log entries #48 to #50, and pushed `main`. This exchange came after the export, so only this log records it.
+**Outcome:** accepted. This is the last prompt of session 4.
