@@ -1,6 +1,6 @@
 # market-data-aggregator
 
-A C++17 market data aggregation service. Feed handlers receive quotes from several sources over TCP. A single aggregator thread keeps the latest valid quote for each source and instrument and computes the best bid and offer for each instrument. A publisher serves the result to clients over TCP.
+A C++17 market data aggregation service. Feed handlers generate quotes from several simulated sources inside the application. A single aggregator thread keeps the latest valid quote for each source and instrument and computes the best bid and offer for each instrument. A publisher serves the result to clients over TCP.
 
 > **Status:** in development (milestone M1, build skeleton). See [docs/roadmap.md](docs/roadmap.md) for the plan and [docs/requirements.md](docs/requirements.md) for the specification.
 
@@ -39,9 +39,8 @@ CXX=clang++ cmake --preset debug --fresh
 
 ## Run
 
-The executables are placeholders in this milestone. They are implemented in M6 (feed simulator) and M8 (aggregator):
+The executable is a placeholder until M8:
 ```bash
-./build/debug/apps/mda_feed_sim
 ./build/debug/apps/mda_aggregator
 ```
 
@@ -57,8 +56,8 @@ All targets compile with `-Wall -Wextra -Wpedantic -Werror`.
 
 | Path | Content |
 |---|---|
-| `include/mda/`, `src/` | The `mda_core` library |
-| `apps/` | `mda_aggregator` and `mda_feed_sim` executables |
+| `include/mda/`, `src/` | The libraries: `mda_core`, `mda_queue`, `mda_sim`, `mda_engine` |
+| `apps/` | The `mda_aggregator` executable |
 | `tests/` | GoogleTest suites |
 | `cmake/` | Sanitizer options and toolchain checks |
 | `docs/` | Requirements, roadmap, design and time log |

@@ -11,7 +11,7 @@ The assignment asks for a small C++ app that receives simulated quotes `{source,
 - C++17 + GoogleTest, pulled in with FetchContent (DD-1).
 - Optional extensions are deferred, but the design leaves a clear hook for each (DD-2).
 - Work proceeds milestone by milestone: the AI implements a milestone, I review it, then we commit (DD-3).
-- **Architecture:** feed handlers → MPSC queue → one aggregator thread → SPSC queue → publisher, over loopback TCP (DD-5 to DD-7, DD-9, DD-10). This replaces the first roadmap's in-process, lock-based design (DD-4).
+- **Architecture:** feed handlers → MPSC queue → one aggregator thread → SPSC queue → publisher, over loopback TCP (DD-5 to DD-7, DD-9, DD-10). This replaces the first roadmap's in-process, lock-based design (DD-4). **Changed in review (DD-22):** the sources are simulated inside the application (a seeded generator per feed-handler thread), so the ingest side has no TCP and there is no simulator process. Whether the publisher keeps TCP is decided at M7.
 
 **Specification:** [docs/requirements.md](requirements.md) is the single source of truth for behaviour, threads, queues and protocols. This roadmap covers only *how and when* we build it.
 
@@ -47,14 +47,14 @@ Commit style is Conventional Commits (`feat:`, `test:`, `build:`, `docs:`, `refa
 include/mda/ + src/
   core/      quote.hpp (Quote, BestQuoteUpdate), parser, validation, quote_book, pending_publish_queue, stats, aggregator_core
   queue/     bounded_mpsc_queue.hpp, spsc_ring.hpp            (header-only templates)
-  net/       fd.hpp (RAII fd), tcp.hpp/.cpp (listen/connect/poll helpers), line_framer
+  net/       (M7, only if the publisher keeps TCP: RAII fd, poll helpers)
   engine/    feed_handler, aggregator, publisher, application  (threads live here)
-  sim/       feed_simulator                                    (library, used by binary + e2e test)
-apps/        mda_aggregator.cpp, mda_feed_sim.cpp
-tests/       unit/ (core, queue), integration/ (net, engine), e2e/
+  sim/       quote_generator                                   (synthetic feed lines; no I/O, no threads; DD-22)
+apps/        mda_aggregator.cpp                                (mda_feed_sim removed, DD-22)
+tests/       unit/ (core, queue, engine, sim), e2e/
 docs/        requirements.md, design.md, roadmap.md, time-log.md
 ```
-Dependency rule: `core` and `queue` have no I/O and no threads (requirements NFR-6). `net` knows nothing about the domain. Only `engine` combines them.
+Dependency rule: `core`, `queue` and `sim` have no I/O and no threads (requirements NFR-6). `net` knows nothing about the domain. Only `engine` combines them.
 
 ---
 
@@ -68,9 +68,9 @@ Dependency rule: `core` and `queue` have no I/O and no threads (requirements NFR
 | **M3** | QuoteBook and PendingPublishQueue (single-threaded) | latest quote per source; best bid/offer (on a price tie the holder keeps the best, DD-16); `QuoteBooks` creates instruments on first quote (DD-17); update timestamps from the triggering quote (DD-15); crossed flag; V-7 (out-of-order rejected, equal timestamp: last value wins); per-instrument `seq` starting at 1; ordered conflation queue (FIFO, replace in place keeps the slot, flush stops at the first failure) | FR-5 to FR-8, §6.1 | 1.0h |
 | **M4** | Queues | `BoundedMpscQueue<T>`: blocking push/pop, `pop_batch`, `close`; tests for **blocking when empty** and when full, waking on close, drain after close, N-producer stress. `SpscRing<T>`: lock-free with acquire/release; tests for wrap-around, full/empty, 1×1 ordering stress. All under **TSAN** | §6 | 1.25h |
 | **M5** | Aggregator engine | `Aggregator::process(batch)` core, tested without threads (including a tiny ring that forces conflation and a check of publish order); thread loop with `pop_batch` timeout while items are pending; shutdown drain (flush pending, then close the ring, DD-20 Q4); `Stats` (DD-21) | FR-7, NFR-4, §6.1, §7 | 1.0h |
-| **M6** | Network layer, feed handler, simulator | RAII `Fd`, TCP helpers, `LineFramer` (handles partial reads and lines over 256 bytes); `FeedHandler` thread (poll, parse, validate, push, reconnect with backoff, V-3); `FeedSimulator` (seeded random walk, rate, invalid ratio) and the `mda_feed_sim` binary; integration tests over loopback | FR-1 to FR-4, §5.1 | 1.5h |
+| **M6** | ~~Network layer, feed handler, simulator~~ Simulated sources and feed handler (changed in review, DD-22) | ~~RAII `Fd`, TCP helpers, `LineFramer`; reconnect with backoff; `FeedSimulator` and the `mda_feed_sim` binary; integration tests over loopback~~ `QuoteGenerator` (seeded; base price ± a random offset; one of eight fixed invalid lines at a configured ratio, each tagged with its rule); `BoundedMpscQueue::push_for`; `FeedHandler` thread (generate, parse, validate incl. V-3, stamp `recv_ns`, push, stop; no pacing); threaded tests | FR-1, FR-2, FR-4, §5.1 | 1.5h |
 | **M7** | Publisher | poll loop; command parser (`SNAPSHOT <i>`, `SUBSCRIBE <i>`, `ERR`); per-client subscription set and output buffer; slow-client disconnect; drains SPSC every 1 ms; integration tests (known/unknown instrument, image then stream, only the subscribed instrument, bad command, slow client) | FR-9, FR-11, FR-16, §5.2 | 1.25h |
-| **M8** | Application wiring and shutdown | CLI parsing and validation (FR-15); `Application` owns everything; signals blocked before any thread starts, then `sigwait`; ordered shutdown (§7); final stats printout; **end-to-end test**: sim + app + subscriber, SIGINT, exit 0, final view correct | FR-13 to FR-15, §7 | 1.0h |
+| **M8** | Application wiring and shutdown | CLI parsing and validation (FR-15); `Application` owns everything; signals blocked before any thread starts, then `sigwait`; ordered shutdown (§7); final stats printout; **end-to-end test**: app (simulated sources) + subscriber, SIGINT, exit 0, final view correct | FR-13 to FR-15, §7 | 1.0h |
 | **M9** | Design documentation and README | `docs/design.md` (architecture, components, concurrency model, decisions and alternatives, limitations, production evolution, extension hooks; reuses the requirements diagrams); README with prerequisites, build/run/test, presets and an `nc` demo | brief §5–6 | 1.0h |
 | **M10** | Self-review | `/code-review`, clang-tidy, both sanitizer presets, a fresh pass over the concurrency code; fixes, plus a record of accepted and rejected findings in review-log (interview material) | — | 0.5h |
 | **M11** | *(Optional, only within budget)* Extensions | priority order: stale-quote expiry (`IClock` + TTL) → latency histogram from `recv_ns` → benchmark target | §11 | ≤1.0h |
@@ -85,10 +85,9 @@ Dependency rule: `core` and `queue` have no I/O and no threads (requirements NFR
 - `tsan` and `asan` presets: zero sanitizer reports.
 - Manual demo:
   ```
-  ./build/release/apps/mda_feed_sim --sources SRC_A:7001,SRC_B:7002 --instruments EURUSD,GBPUSD --rate 100 &
-  ./build/release/apps/mda_aggregator --source SRC_A=127.0.0.1:7001 --source SRC_B=127.0.0.1:7002 --listen 9000 &
-  printf 'SNAPSHOT EURUSD\nSUBSCRIBE GBPUSD\n' | nc localhost 9000
-  kill -INT %2   # aggregator exits cleanly with code 0 and prints its stats
+  ./build/release/apps/mda_aggregator --sources SRC_A,SRC_B --instruments EURUSD,GBPUSD --listen 9000 &
+  printf 'SNAPSHOT EURUSD\nSUBSCRIBE GBPUSD\n' | nc localhost 9000   # if M7 keeps the TCP publisher
+  kill -INT %1   # aggregator exits cleanly with code 0 and prints its stats
   ```
 - Clean `git clone` into a temp directory, then build and test following only the README.
 - AI records: every prompt in the transcripts appears in `prompt-log.md`. Spot-check that no personal data remains.
