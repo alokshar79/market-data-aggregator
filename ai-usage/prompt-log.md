@@ -401,5 +401,23 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 ### #53 — 2026-12-14 — Approve and commit M5
 > yes, commit M5
 
-**AI response:** measured M5 from the session file: AI time 19 min (design 5 min, implementation 14 min), total 3 h 34 min (first prompt 13:41:57 → commit approval 17:16:02 UTC). Added the time-log row (total so far ~12.4 h) and completed "My review". Committed M5 as eight commits: the §6.3 design, the thread-helper move, the `mda_engine` target, `Stats` and `AggregatorCore`, `Aggregator`, tests, learnings/roadmap/time log, and this AI-usage record. Checked that each code commit builds on its own. No tag and no push.
+**AI response:** measured M5 from the session file: AI time 19 min (design 5 min, implementation 14 min), total 3 h 34 min (first prompt 13:41:57 → commit approval 17:16:02 UTC). Added the time-log row (total so far ~12.4 h) and completed "My review". Committed M5 as seven commits, not the eight proposed: the `mda_engine` target cannot build without `aggregator.cpp`, so it went into the `feat(engine)` commit. The commits are the thread-helper move, the §6.3 design, `Stats` and `AggregatorCore`, `Aggregator` with `mda_engine`, tests, learnings/roadmap/time log, and this AI-usage record. Each code commit builds and passes its tests on its own (the `feat(core)` headers are first compiled by the next two commits). *Corrected after the commit: the committed entry said eight commits.* No tag and no push.
 **Outcome:** accepted.
+
+### #54 — 2026-12-14 — Tag m5 and push
+> yes tag m5 and push
+
+**AI response:** tagged `m5` on `1e79ca2` and pushed `main` and the tag. This entry and the correction to #53 are not committed yet; they go in with the session-5 transcript.
+**Outcome:** accepted.
+
+### #55 — 2026-12-14 — Transcript exported; starter prompt for M6
+> exported into ai-usage/transcripts/session-05.txt. give me prompt for M6.
+
+**AI response:** checked `session-05.txt`. It had no emails, home-directory paths, account or organization ids, names or session ids, so nothing was removed. Prompts #51–#54 are all present. This prompt came after the export, so only this log records it. Gave a starter prompt for M6 (session 6), asking again for the design in the requirements doc before code. Asked whether to commit and push the transcript with the #53 correction and entries #54 and #55.
+**Outcome:** accepted.
+
+### #56 — 2026-12-14 — Commit the session-5 transcript and push
+> yes commit the transcript and push
+
+**AI response:** committed `ai-usage/transcripts/session-05.txt` (no personal data found) together with the correction to #53 and prompt-log entries #54 to #56, and pushed `main`. This exchange came after the export, so only this log records it.
+**Outcome:** accepted. This is the last prompt of session 5.
