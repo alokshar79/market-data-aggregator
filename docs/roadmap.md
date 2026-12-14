@@ -45,7 +45,7 @@ Commit style is Conventional Commits (`feat:`, `test:`, `build:`, `docs:`, `refa
 
 ```
 include/mda/ + src/
-  core/      quote.hpp (Quote, BestQuoteUpdate), parser, validation, quote_book, pending_publish_queue, stats
+  core/      quote.hpp (Quote, BestQuoteUpdate), parser, validation, quote_book, pending_publish_queue, stats, aggregator_core
   queue/     bounded_mpsc_queue.hpp, spsc_ring.hpp            (header-only templates)
   net/       fd.hpp (RAII fd), tcp.hpp/.cpp (listen/connect/poll helpers), line_framer
   engine/    feed_handler, aggregator, publisher, application  (threads live here)
@@ -67,7 +67,7 @@ Dependency rule: `core` and `queue` have no I/O and no threads (requirements NFR
 | **M2** | Domain types, line parser, validation | `Quote`, `BestQuoteUpdate`; parser using only `std::from_chars` for integers and doubles (configuration fails if the standard library lacks it for doubles, DD-14); `validate()` for V-1 to V-6; table-driven tests for every rule and boundary | FR-2, FR-4, §2.2 | 1.0h |
 | **M3** | QuoteBook and PendingPublishQueue (single-threaded) | latest quote per source; best bid/offer (on a price tie the holder keeps the best, DD-16); `QuoteBooks` creates instruments on first quote (DD-17); update timestamps from the triggering quote (DD-15); crossed flag; V-7 (out-of-order rejected, equal timestamp: last value wins); per-instrument `seq` starting at 1; ordered conflation queue (FIFO, replace in place keeps the slot, flush stops at the first failure) | FR-5 to FR-8, §6.1 | 1.0h |
 | **M4** | Queues | `BoundedMpscQueue<T>`: blocking push/pop, `pop_batch`, `close`; tests for **blocking when empty** and when full, waking on close, drain after close, N-producer stress. `SpscRing<T>`: lock-free with acquire/release; tests for wrap-around, full/empty, 1×1 ordering stress. All under **TSAN** | §6 | 1.25h |
-| **M5** | Aggregator engine | `Aggregator::process(batch)` core, tested without threads (including a tiny ring that forces conflation and a check of publish order); thread loop with `pop_batch` timeout while items are pending; shutdown drain (flush pending, then set `done`); `Stats` | FR-7, NFR-4, §6.1, §7 | 1.0h |
+| **M5** | Aggregator engine | `Aggregator::process(batch)` core, tested without threads (including a tiny ring that forces conflation and a check of publish order); thread loop with `pop_batch` timeout while items are pending; shutdown drain (flush pending, then close the ring, DD-20 Q4); `Stats` (DD-21) | FR-7, NFR-4, §6.1, §7 | 1.0h |
 | **M6** | Network layer, feed handler, simulator | RAII `Fd`, TCP helpers, `LineFramer` (handles partial reads and lines over 256 bytes); `FeedHandler` thread (poll, parse, validate, push, reconnect with backoff, V-3); `FeedSimulator` (seeded random walk, rate, invalid ratio) and the `mda_feed_sim` binary; integration tests over loopback | FR-1 to FR-4, §5.1 | 1.5h |
 | **M7** | Publisher | poll loop; command parser (`SNAPSHOT <i>`, `SUBSCRIBE <i>`, `ERR`); per-client subscription set and output buffer; slow-client disconnect; drains SPSC every 1 ms; integration tests (known/unknown instrument, image then stream, only the subscribed instrument, bad command, slow client) | FR-9, FR-11, FR-16, §5.2 | 1.25h |
 | **M8** | Application wiring and shutdown | CLI parsing and validation (FR-15); `Application` owns everything; signals blocked before any thread starts, then `sigwait`; ordered shutdown (§7); final stats printout; **end-to-end test**: sim + app + subscriber, SIGINT, exit 0, final view correct | FR-13 to FR-15, §7 | 1.0h |
