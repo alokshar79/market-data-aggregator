@@ -287,6 +287,60 @@ TEST(BoundedMpscQueueBlockingTest, ProducerBlocksWhenFullWokenByClose) {
   EXPECT_EQ(take_wait(q, 8), (Batch{PopStatus::kClosed, {}}));
 }
 
+// ---------------------------------------------------------------------------------------------
+// push_for: a push that waits at most a timeout (requirements §6.4.2, DD-22 Q1).
+
+TEST(BoundedMpscQueuePushForTest, OnFullTimesOutAndKeepsItem) {
+  BoundedMpscQueue<std::string> q(1);
+  ASSERT_TRUE(q.push(std::string("first")));
+  const std::string original(64, 'x'); // Too long for the small-string optimisation.
+  std::string item = original;
+  EXPECT_EQ(q.push_for(std::move(item), 0ns), PushStatus::kTimeout);
+  // NOLINTNEXTLINE(bugprone-use-after-move): the contract is that a failed push does not move.
+  EXPECT_EQ(item, original);
+  EXPECT_EQ(q.waiting_producers(), 0U);
+}
+
+TEST(BoundedMpscQueuePushForTest, PushesAtOnceWhenThereIsSpace) {
+  BoundedMpscQueue<int> q(2);
+  EXPECT_EQ(q.push_for(1, 0ns), PushStatus::kPushed);
+  EXPECT_EQ(take_now(q, 8), (Batch{PopStatus::kItems, {1}}));
+}
+
+TEST(BoundedMpscQueuePushForTest, BlocksUntilPop) {
+  BoundedMpscQueue<int> q(1);
+  ASSERT_TRUE(fill(q, {1}));
+  PushStatus status = PushStatus::kTimeout;
+  Batch popped{};
+  // kPushed (not kTimeout) proves the wait ended because of the pop.
+  EXPECT_TRUE(blocks_until_woken([&] { status = q.push_for(2, 60s); },
+                                 [&] { return q.waiting_producers() == 1; },
+                                 [&] { popped = take_wait(q, 1); }));
+  EXPECT_EQ(status, PushStatus::kPushed);
+  EXPECT_EQ(popped, (Batch{PopStatus::kItems, {1}}));
+  EXPECT_EQ(take_now(q, 8), (Batch{PopStatus::kItems, {2}}));
+}
+
+TEST(BoundedMpscQueuePushForTest, WokenByCloseKeepsItem) {
+  BoundedMpscQueue<std::string> q(1);
+  ASSERT_TRUE(q.push(std::string("first")));
+  const std::string original(64, 'y');
+  std::string item = original;
+  PushStatus status = PushStatus::kPushed;
+  EXPECT_TRUE(blocks_until_woken([&] { status = q.push_for(std::move(item), 60s); },
+                                 [&] { return q.waiting_producers() == 1; }, [&] { q.close(); }));
+  EXPECT_EQ(status, PushStatus::kClosed);
+  // NOLINTNEXTLINE(bugprone-use-after-move): the contract is that a failed push does not move.
+  EXPECT_EQ(item, original);
+}
+
+TEST(BoundedMpscQueuePushForTest, AfterCloseReturnsClosed) {
+  BoundedMpscQueue<int> q(4);
+  q.close();
+  EXPECT_EQ(q.push_for(1, 0ns), PushStatus::kClosed);
+  EXPECT_EQ(take_now(q, 8), (Batch{PopStatus::kClosed, {}}));
+}
+
 TEST(BoundedMpscQueueBlockingTest, OnePopBatchWakesAllBlockedProducers) {
   constexpr std::size_t kProducers = 4;
   BoundedMpscQueue<int> q(kProducers);
