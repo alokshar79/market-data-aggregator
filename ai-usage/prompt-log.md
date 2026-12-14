@@ -371,3 +371,35 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** committed `ai-usage/transcripts/session-04.txt` (no personal data found) together with prompt-log entries #48 to #50, and pushed `main`. This exchange came after the export, so only this log records it.
 **Outcome:** accepted. This is the last prompt of session 4.
+
+### #51 — 2026-12-14 — Start session 5 and M5 (aggregator engine); document the design first
+> We're starting session 5 of this assignment. Read CLAUDE.md (and docs/learnings.md, which it imports), then docs/roadmap.md and docs/requirements.md. Check `git log --oneline` and `git tag` to confirm M0–M4 are done. Check the last entry in ai-usage/prompt-log.md: log this prompt as the next number and continue from there. If any prompt-log entries are uncommitted, include them in the M5 docs(ai-usage) commit. Measure AI time and total time for M5 as CLAUDE.md describes (DD-19).
+>
+> Then start M5 (aggregator engine) as described in roadmap §3 and requirements §4, §6.1, §6.2 and §7. It wires the M3 core (QuoteBooks, PendingPublishQueue) to the M4 queues (BoundedMpscQueue<Quote>, SpscRing<BestQuoteUpdate>):
+> - A core step, Aggregator::process(batch), that is testable without threads: it applies each quote to QuoteBooks (V-7 in the book), publishes each emitted BestQuoteUpdate through the PendingPublishQueue into the ring without overtaking anything pending, and counts conflations. Flush the pending queue before and after each batch (§6.1 rule 3).
+> - A thread loop: pop_batch while nothing is pending, pop_batch_for(1 ms) while something is pending (§4). On kClosed, flush the pending queue until it is empty (the publisher is still draining), then close the ring (DD-20, Q4). The thread is joined in stop() or in the destructor.
+> - Stats for the FR-13 counters (accepted, rejected per rule, out-of-order, conflated, clients). Several threads will update them (feed handlers in M6, the publisher in M7), so say how they are made thread-safe.
+> - Keep the area rules: core and queue do no I/O and start no threads; only engine combines threads and queues.
+>
+> Tests (table-driven where it fits, named rows as in M2–M4):
+> - process() with no threads: an update is emitted only when the best bid/offer changes (price or source); out-of-order quotes are dropped and counted; a ring of capacity 1–2 forces conflation and the test checks publish order and seq gaps (the §6.1 example: EURUSD 7, GBPUSD 3, EURUSD 8 → EURUSD 8, GBPUSD 3); the pending queue is flushed once the ring has space.
+> - One threaded test with the real queues: producers push quotes, a consumer drains the ring, close() → the aggregator drains everything, flushes pending, closes the ring, and the thread exits; the final images are correct and every pushed quote was processed.
+> - The 1 ms timeout flushes pending updates when no new quotes arrive, shown without sleeps for correctness.
+> Every concurrency test must pass under the tsan preset.
+>
+> Before writing code, write the design into docs/requirements.md (as for M4 in §6.2): the Aggregator and Stats interfaces, pseudocode for process() and the thread loop including shutdown, which area each class lives in (core or engine), and the test cases. Raise any behaviour that the requirements leave open as a question with your recommendation. Wait for my approval.
+
+**AI response:** confirmed M0–M4 are tagged (`m0`–`m4`) and the tree is clean; the last log entry was #50, all committed. M5 starts at 13:41:57 UTC (session file). Added §6.3 "Aggregator engine design (M5, draft for review)" to `docs/requirements.md`: the split into `Stats` and `AggregatorCore` (core, no threads; the core takes the `try_push` callable so it does not depend on `queue`) and `Aggregator` (engine, one thread); interfaces; how `Stats` is thread-safe (relaxed atomic counters grouped by writer on separate cache lines, final read after the joins) and the counter invariants; pseudocode for `process()`, `flush()`, the thread loop, shutdown and `stop()` with a correctness argument; eight open questions (Q1–Q8) with recommendations; and the test cases (a no-thread scenario table with a capacity-1 ring including the §6.1 example with seqs 7/3/8, and four threaded tests: drain on close, the 1 ms timeout flush, flush before closing the ring, lifecycle). No code written; waiting for review.
+**Outcome:** accepted (design and Q1–Q8 approved unchanged in #52).
+
+### #52 — 2026-12-14 — Approve the aggregator design; implement M5
+> go ahead and implement the M5
+
+**AI response:** recorded DD-21 (Q1–Q8 as recommended) and marked §6.3 as decided in review; reworded "set `done`" to the ring's `close()` in §6, §6.1 rule 6 and §7; added the Q8 limitation to §12. Implemented M5 (see the review log, M5 section): `Stats`, `AggregatorCore`, `Aggregator`, the `mda_engine` library, and the tests; moved `thread_helpers.hpp` to `tests/unit/` and added `spin_until_for`. A first test failure was a test bug (a counter read before the aggregator had added to it), fixed by reading after `stop()`. Seven temporary mutations: two (overtaking, missing after-batch flush) passed the planned scenario table, so the AI added two scripted-ring tests that catch them. debug, asan, tsan and Clang pass (213 tests); clang-format and clang-tidy are clean. Added 8 learnings. Not committed: asked for approval.
+**Outcome:** accepted.
+
+### #53 — 2026-12-14 — Approve and commit M5
+> yes, commit M5
+
+**AI response:** measured M5 from the session file: AI time 19 min (design 5 min, implementation 14 min), total 3 h 34 min (first prompt 13:41:57 → commit approval 17:16:02 UTC). Added the time-log row (total so far ~12.4 h) and completed "My review". Committed M5 as eight commits: the §6.3 design, the thread-helper move, the `mda_engine` target, `Stats` and `AggregatorCore`, `Aggregator`, tests, learnings/roadmap/time log, and this AI-usage record. Checked that each code commit builds on its own. No tag and no push.
+**Outcome:** accepted.

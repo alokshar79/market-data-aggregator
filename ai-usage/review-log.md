@@ -179,3 +179,39 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 - **Single producer and single consumer are not enforced** at run time on the ring; they are documented and are the engine's responsibility (M5).
 
 **My review:** before any code, I had the design written into requirements §6.2 (#45), reviewed the pseudocode and accepted all nine recommendations (#46, DD-20). I approved the commit (#47), including the Q5 change to `std::vector<T>`, without further comments.
+
+## M5: Aggregator engine
+
+**What the AI produced:**
+- `docs/requirements.md` §6.3, written before any code at my request (#51): the class split and areas, `Stats` and how it is thread-safe, `AggregatorCore` and `Aggregator` interfaces, pseudocode for `process()`, `flush()`, the thread loop, shutdown and `stop()` with a correctness argument, eight open questions (Q1–Q8), and the test plan.
+- `include/mda/core/stats.hpp`: `Counter` (relaxed atomic) and `Stats`, grouped by writer on separate cache lines.
+- `include/mda/core/aggregator_core.hpp`: `AggregatorCore` (header-only): `process(batch, try_push)`, `flush(try_push)`, counters tallied per batch.
+- `include/mda/engine/aggregator.hpp`, `src/engine/aggregator.cpp`: `Aggregator` with `start()`, `stop()`, the thread loop and the shutdown flush. New `mda_engine` library in `src/CMakeLists.txt`.
+- Tests:
+  - `tests/unit/core/aggregator_core_test.cpp`: a 10-row scenario table with a real `SpscRing` of capacity 1 or 2, including the §6.1 example with seqs 7/3/8; two scripted-ring tests.
+  - `tests/unit/engine/aggregator_test.cpp`: a 4 producers × 20 000 quotes stress test through ingest capacity 64 and ring capacity 8; the 1 ms timeout flush; the flush before the ring closes; four lifecycle tests.
+  - `tests/unit/thread_helpers.hpp` moved up from `tests/unit/queue/` and gained `spin_until_for`.
+
+**How it was checked:**
+- **Design approved first.** I reviewed §6.3 and accepted all eight recommendations (#52, DD-21).
+- **Builds and tests.** debug, asan, tsan and a Clang build: 213 tests pass, with no warnings. The aggregator tests passed 200 repeated runs under debug and 100 under tsan.
+- **Mutation check.** The AI temporarily broke the code seven times and restored it after each run. The results are in the table in requirements §6.3.5. Two of them changed the tests:
+  - An update that skips the pending queue when the ring has space (overtaking) passed the whole scenario table. Only the threaded stress test caught it. With a real ring and one thread the ring cannot gain space during a batch: after the before-batch flush, anything still pending means the ring is full. The AI added a scripted ring whose `try_push` answers come from a list, and a test that now catches it deterministically.
+  - Dropping the after-batch flush passed every test for the same reason. A second scripted test now catches it.
+- **Static checks.** clang-format and clang-tidy are clean.
+
+**Changes during the milestone (made by the AI itself):**
+- **A test read a counter too early.** The first `TimeoutFlushesPendingWithoutNewQuotes` checked `published == 2` right after popping the second update and failed: the aggregator adds to the counter after its `try_push`, so a consumer can see an update before it is counted. The check moved to after `stop()` (the join gives happens-before). The earlier read after `consumer_waiting()` is safe and is commented: the counter add happens before the aggregator locks the queue mutex, and `consumer_waiting()` reads under that mutex.
+- **clang-tidy.** `AggregatorCore` became explicitly non-copyable and non-movable (reference member). Two threaded test bodies were over the cognitive-complexity limit; they now use a `Rig` struct and helpers that return `AssertionResult`.
+- **Scripted-ring tests** added after the mutation check (above).
+
+**Changes I required:**
+- **Design in the requirements first (#51)**, as in M4.
+
+**Open concerns:**
+- **The before-batch flush (rule 3a) cannot be observed** (Q6). The scripted test that "catches" its removal does so only because its script counts calls, so it pins the call sequence, not a behaviour.
+- **The shutdown flush waits without a limit** (Q5). If the publisher has stopped, the aggregator never returns from `stop()`. The §7 order prevents that; M8's end-to-end test will exercise it.
+- **`stop()` is not safe to call from two threads at once.** It is called from main (or the destructor) only. The test that calls it from a helper thread joins that thread before the destructor runs.
+- **`Stats` mid-run reads** are only safe for conclusions that do not depend on other data, as the counter bug above showed. The M8 printout reads after the joins.
+
+**My review:** before any code, I had the design written into requirements §6.3 (#51) and approved it with all eight recommendations (#52, DD-21). I approved the commit (#53), including the scripted-ring tests and the other changes listed above, without further comments.
