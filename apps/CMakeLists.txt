@@ -1,5 +1,2 @@
 add_executable(mda_aggregator mda_aggregator.cpp)
 target_link_libraries(mda_aggregator PRIVATE mda_core mda_warnings)
-
-add_executable(mda_feed_sim mda_feed_sim.cpp)
-target_link_libraries(mda_feed_sim PRIVATE mda_core mda_warnings)
