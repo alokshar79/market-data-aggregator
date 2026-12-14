@@ -8,3 +8,8 @@ add_library(mda_core STATIC
 target_include_directories(mda_core PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(mda_core PUBLIC Threads::Threads PRIVATE mda_warnings)
 target_compile_definitions(mda_core PRIVATE MDA_VERSION="${PROJECT_VERSION}")
+
+# Header-only queues (requirements §6.2): no I/O, no domain knowledge, independent of mda_core.
+add_library(mda_queue INTERFACE)
+target_include_directories(mda_queue INTERFACE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(mda_queue INTERFACE Threads::Threads)
