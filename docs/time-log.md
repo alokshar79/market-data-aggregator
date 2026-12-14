@@ -12,4 +12,5 @@ M0–M2 were recorded before this rule, as one estimate of total time. No scope 
 | M1: build skeleton | 2026-12-12 | — | ~0.5 h (est.) | CMake, presets, GoogleTest, sanitizers, format/tidy config, README |
 | M2: domain types, line parser, validation | 2026-12-13 | — | ~0.75 h (est.) | Plan and approval; `Quote`/`BestQuoteUpdate`; parser (first with a `strtod` fallback, then `from_chars` only); V-2…V-6; table-driven tests; sanitizers, Clang, tidy fixes |
 | M3: QuoteBook and PendingPublishQueue | 2026-12-13 | 12 min (implementation 6 min) | 3 h 28 min (16:29 → 19:57 UTC) | Plan; four open questions discussed one by one (DD-15 to DD-17, FR-6 amended); `QuoteBook`, `QuoteBooks`, `PendingPublishQueue`; scenario-table and queue tests; mutation check; presets, Clang, format, tidy; review of `QuoteBook::apply` (DD-18) |
-| **Total so far** | | | **~6.2 h** | Brief's budget: 8–10 h (no scope cut to fit it, DD-19) |
+| M4: queues | 2026-12-14 | 15 min (design 2 min, implementation 12 min) | 2 h 38 min (10:57 → 13:35 UTC) | Design and pseudocode in requirements §6.2 first, reviewed by the user (DD-20); `BoundedMpscQueue`, `SpscRing`; blocking, stress and table tests; tidy-driven test restructuring; four mutation runs; all presets, Clang, format, tidy |
+| **Total so far** | | | **~8.8 h** | Brief's budget: 8–10 h (no scope cut to fit it, DD-19) |
