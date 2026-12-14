@@ -140,3 +140,42 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 - **Mismatched instrument.** `QuoteBook::apply` only `assert`s that the quote's instrument matches the book. `QuoteBooks` always routes correctly.
 
 **My review:** I discussed each open question before approving the plan (#29–#36). I reviewed `QuoteBook::apply` and proposed simplifying its change condition (#38), then kept it after the AI showed the failing case (#39, DD-18). I approved the commit (#40).
+
+## M4: Queues
+
+**What the AI produced:**
+- `docs/requirements.md` §6.2, written before any code at my request (#45): interfaces, pseudocode and a correctness argument for both queues, nine open questions (Q1–Q9) with recommendations, the test plan, and how blocking is shown without sleeps.
+- `include/mda/queue/bounded_mpsc_queue.hpp`: `BoundedMpscQueue<T>` with `push`, `pop_batch`, `pop_batch_for`, `close`, `PopStatus`, and the wait counters `waiting_producers()` / `consumer_waiting()`.
+- `include/mda/queue/spsc_ring.hpp`: `SpscRing<T>` with `try_push` (moves only on success), `try_pop`, `close`/`closed`. Free-running counters, cached opposite index, 64-byte padding.
+- `src/CMakeLists.txt`: `mda_queue` INTERFACE library. `tests/CMakeLists.txt`: links it and adds the queue tests.
+- Tests in `tests/unit/queue/`:
+  - `thread_helpers.hpp`: `JoiningThread`, `spin_until`, `all_block_until_woken` / `blocks_until_woken`.
+  - `bounded_mpsc_queue_test.cpp`: an 8-row scenario table, 2 contract tests, 8 blocking tests, and a 4 × 50 000 stress test.
+  - `spsc_ring_test.cpp`: a 7-row capacity table, 3 full/empty tests, a 4-row wrap-around table, and 3 stress tests (1 000 000 `uint64_t`, 100 000 strings, termination after `close`).
+
+**How it was checked:**
+- **Design approved first.** I reviewed the pseudocode in §6.2 and accepted all nine recommendations (#46, DD-20).
+- **Builds and tests.** debug, release, asan, tsan and a Clang build: 194 tests pass, with no warnings. The queue tests passed 20 repeated runs under tsan. The tsan stress tests take under 0.5 s each.
+- **Mutation check.** The AI temporarily broke the code four times and restored it after each run:
+  - `not_full_.notify_all` → `notify_one`: `OnePopBatchWakesAllBlockedProducers` and the stress test hang (caught by `ctest --timeout`).
+  - A blocked producer ignores `close` (Q3 option b): `ProducerBlocksWhenFullWokenByClose` hangs.
+  - Push accepted after close when there is space: 3 rows fail.
+  - Ring `tail_` store release → relaxed: all 3 ring stress tests fail with a TSAN data-race report. The values themselves were still correct (x86).
+- **Static checks.** clang-format and clang-tidy are clean.
+
+**Changes during the milestone (made by the AI itself):**
+- **Ring storage (Q5).** clang-tidy flags `std::unique_ptr<T[]>` as a C-style array. The AI used a `std::vector<T>` built once and never resized, and added a `static_assert` against `bool` (`std::vector<bool>` packs bits, so neighbouring slots would race). Recorded in §6.2.3 and DD-20.
+- **Test structure.** The first draft failed clang-tidy's cognitive-complexity limit in 9 test bodies, as in M2. The AI moved threads, loops and checks into helpers that return `AssertionResult`, and split one ring test in two. One test (`CapacityOneAlternatesFullAndEmpty`) was folded into the wrap-around table (`Cap1Batch1`, which also checks that a full ring refuses a push).
+- **Build fix.** GCC's `-Wunused-function` failed the first build: a `PopStatus` printer in the anonymous namespace was never found by ADL. Replaced by a `Batch` wrapper type with its own printer.
+- **Smaller fixes.** `std::scoped_lock`, `std::uint8_t` enum bases, `JoiningThread` takes a `std::function` (bugprone-forwarding-reference-overload), and a test step helper renamed from `close` to `close_queue` to avoid confusion with POSIX `::close`.
+
+**Changes I required:**
+- **Design in the requirements first (#45).** I asked for pseudocode and design detail in the requirements doc before implementation.
+
+**Open concerns:**
+- **`max == 0` in `pop_batch`** is only `assert`ed. The aggregator always passes 512.
+- **The wait counters are public** (Q7). M5 could use `waiting_producers()` for a backpressure stat; until then they are used only by the tests.
+- **A timeout that would overflow** (`steady_clock::now() + timeout`, for example `nanoseconds::max()`) is not guarded. The aggregator uses 1 ms.
+- **Single producer and single consumer are not enforced** at run time on the ring; they are documented and are the engine's responsibility (M5).
+
+**My review:** before any code, I had the design written into requirements §6.2 (#45), reviewed the pseudocode and accepted all nine recommendations (#46, DD-20). I approved the commit (#47), including the Q5 change to `std::vector<T>`, without further comments.

@@ -321,3 +321,26 @@ A second test path was also needed.
 - **M0–M2:** kept as estimates, because they were recorded before this rule.
 
 **Reflected in:** `docs/time-log.md` (two columns), the budget paragraph in `docs/roadmap.md` §3 (marked "changed in review"), the time-log rule in `CLAUDE.md`, and `docs/learnings.md`.
+
+---
+
+## DD-20: Queue interfaces and behaviour (prompts #45–#46)
+
+**Context:** before writing M4, I asked the AI to document pseudocode and design detail for both queues in the requirements doc so I could review them first (#45). The AI wrote requirements §6.2 with nine open questions.
+**Options as the AI presented them, with its recommendation** (word for word from §6.2.3):
+
+| # | Question | Options | AI recommendation |
+|---|---|---|---|
+| Q1 | How does `pop_batch` report "timed out" versus "closed"? | (a) `PopStatus` enum `{kItems, kTimeout, kClosed}`; (b) return the count, with a separate `closed()` query; (c) `std::optional<std::size_t>` | **(a).** The three outcomes are distinct and the aggregator acts differently on each. With (b) the caller needs a second locked call to tell timeout from closed. |
+| Q2 | One `pop_batch` with an optional timeout, or two functions? | (a) `pop_batch(out, max)` and `pop_batch_for(out, max, timeout)`; (b) one function with `std::optional<nanoseconds>` | **(a).** Mirrors `wait` / `wait_for` in the standard library; the blocking call cannot return `kTimeout`. |
+| Q3 | What does a producer blocked in `push` get when `close()` is called? | (a) it wakes and returns false, item not enqueued; (b) it stays blocked until there is space, then enqueues | **(a).** Otherwise a producer can stay blocked forever if the consumer has already stopped. In our shutdown order (§7) the feed handlers are joined before `close()`, so no accepted update is lost. |
+| Q4 | Where does the publisher's `done` flag live? | (a) in the ring (`close()`/`closed()`), tested in M4; (b) a separate `std::atomic<bool>` in the engine (M5) | **(a).** It is part of the hand-over protocol between the two threads, and the ordering rule above is easier to get wrong than to test in M4. It mirrors the MPSC `close()`. |
+| Q5 | Ring storage | (a) `std::unique_ptr<T[]>` of default-constructed slots; (b) raw aligned storage with placement new and manual destruction | **(a).** No manual lifetime management and no raw `new`/`delete`. The cost is that T must be default-constructible, which holds for our element types. |
+| Q6 | Cached opposite index in the ring | (a) include `head_cache_`/`tail_cache_`; (b) plain head/tail only | **(a).** About six lines more, and it removes most cross-core cache-line traffic. The correctness argument is the same. |
+| Q7 | Wait counters (`waiting_producers()`, `consumer_waiting()`) in the MPSC public interface | (a) keep them, documented as observability (usable later for a "producer blocked" stat); (b) test-only hook (friend class or `#ifdef`); (c) no hook, tests rely on sleeps | **(a).** They make the blocking tests deterministic (§6.2.4) at the cost of one increment on the already-slow blocking path. (c) is flaky and is ruled out by the brief for this milestone. |
+| Q8 | MPSC storage | (a) `std::deque<T>` bounded by a count; (b) pre-allocated ring of `T` | **(a).** Simplest; `Quote` holds strings, so per-item allocation happens anyway. (b) is a later optimisation behind the same interface. |
+| Q9 | Zero or non-power-of-two capacity | (a) throw `std::invalid_argument` from the constructor; (b) round up to the next power of two | **(a).** Fail fast. The CLI (FR-15) validates the value before constructing the queue, so the user gets a clear message. |
+
+**My decision:** "Reviewed Psedueo code. all looks good. Agreed with all AI recommendations in section 6.2.3 Open questions. go ahead with implementation." (#46)
+**Change during implementation (Q5):** clang-tidy (`modernize-avoid-c-arrays`, `cppcoreguidelines-avoid-c-arrays`) flags `std::unique_ptr<T[]>`. The AI used a `std::vector<T>` built once and never resized instead: the same choice (pre-built slots, no manual lifetime), not option (b). `std::vector<bool>` packs bits, so a `static_assert` rejects `SpscRing<bool>`. Flagged to me for review rather than silenced with `NOLINT`.
+**Reflected in:** requirements §6.2 (marked decided in review), `include/mda/queue/bounded_mpsc_queue.hpp`, `include/mda/queue/spsc_ring.hpp`, `tests/unit/queue/`.

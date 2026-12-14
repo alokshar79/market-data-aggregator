@@ -325,3 +325,31 @@ Then rewrote `docs/roadmap.md` (requested in #7) to match: the specification now
 
 **AI response:** committed `ai-usage/transcripts/session-03.txt` (home paths replaced with `~`) together with prompt-log entries #43 and #44, and pushed `main`. This exchange came after the export, so only this log records it.
 **Outcome:** accepted. This is the last prompt of session 3.
+
+### #45 — 2026-12-14 — Start session 4 and M4 (queues); document the queue design first
+> We're starting session 4 of this assignment. Read CLAUDE.md (and docs/learnings.md, which it imports), then docs/roadmap.md and docs/requirements.md. Check `git log --oneline` and `git tag` to confirm M0–M3 are done. Check the last entry in ai-usage/prompt-log.md: log this prompt as the next number and continue from there. If any prompt-log entries are uncommitted, include them in the M4 docs(ai-usage) commit. Measure AI time and total time for M4 as CLAUDE.md describes (DD-19).
+>
+> Then start M4 (queues) as described in roadmap §3 and requirements §6 and §9. Both are header-only templates in the `queue` area (include/mda/queue/), with no I/O and no domain knowledge:
+> - BoundedMpscQueue<T>: mutex + two condition variables; blocking push (backpressure, never drops), pop_batch(max) that drains several items per wake-up, a way to wait with a timeout (the aggregator waits 1 ms while updates are pending, §4), and close() with drain-after-close semantics.
+> - SpscRing<T>: lock-free, power-of-two capacity, atomic head/tail with acquire/release, cache-line-padded indices. Its try_push must honour the PendingPublishQueue contract from M3: move from the item only when the push succeeds.
+>
+> Tests (table-driven where it fits, named rows as in M2/M3) must include blocking when empty (woken by push and by close), blocking when full (woken by pop and by close), drain after close, an N-producer stress test, and for the ring: wrap-around, full/empty, and a 1x1 ordering stress test. Every concurrency test must pass under the tsan preset. Avoid tests that depend on sleeps for correctness. Where a test has to show that a thread is blocked, explain how it does that without being flaky.
+>
+> Before writing code, give me a short plan for M4: files, public interfaces, how CMake picks up the header-only code, and the test cases you intend to write. Raise any behaviour that the requirements leave open as a question with your recommendation. Wait for my approval.
+>
+>  Document psesudo code or design detail for both queues in requirement doc. I want to review queue details before implementation.
+
+**AI response:** confirmed M0–M3 are tagged (`m0`–`m3`) and the tree is clean; the last log entry was #44, all committed. M4 starts at 10:57:26 UTC (session file). Added §6.2 "Queue design (M4, draft for review)" to `docs/requirements.md`: public interfaces and pseudocode for `BoundedMpscQueue<T>` (`push`, `pop_batch`, `pop_batch_for` with a `PopStatus` result, `close`, wait counters) and `SpscRing<T>` (free-running head/tail, cached opposite index, padded indices, `close`/`closed` and the publisher's termination rule), a correctness argument, nine open questions (Q1–Q9) with recommendations, the test list, how blocked threads are detected without sleeps, and the CMake approach (`mda_queue` INTERFACE library). No code written; waiting for review of the design and the open questions.
+**Outcome:** accepted (design approved unchanged in #46).
+
+### #46 — 2026-12-14 — Approve the queue design and all Q1–Q9 recommendations
+> Reviewed Psedueo code. all looks good. Agreed with all AI recommendations in section 6.2.3 Open questions. go ahead with implementation.
+
+**AI response:** recorded DD-20 (Q1–Q9 as recommended) and marked §6.2 as decided in review. Implemented M4 (see the review log, M4 section): both queue headers, the `mda_queue` CMake target, and the tests. All presets and Clang pass (194 tests); clang-format and clang-tidy are clean; four temporary mutations were each caught. One deviation, flagged for review: the ring's slots are a `std::vector<T>` instead of `std::unique_ptr<T[]>` because of clang-tidy, with a `static_assert` against `bool` (Q5). Added 8 learnings. Not committed: asked for approval.
+**Outcome:** accepted.
+
+### #47 — 2026-12-14 — Approve and commit M4
+> yes, commit M4.
+
+**AI response:** measured M4 from the session file: AI time 15 min (design 2 min, implementation 12 min), total 2 h 38 min (first prompt 10:57:26 → commit approval 13:35:26 UTC). Added the time-log row (total so far ~8.8 h) and completed "My review". Committed M4 as seven commits: queue design, `mda_queue` target, `BoundedMpscQueue`, `SpscRing`, tests, learnings and time log, and this AI-usage record. Checked that each code commit builds on its own. No tag and no push.
+**Outcome:** accepted.
