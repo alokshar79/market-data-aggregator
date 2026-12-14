@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <thread>
@@ -40,6 +41,22 @@ template <class Pred> void spin_until(Pred pred) {
   while (!pred()) {
     std::this_thread::yield();
   }
+}
+
+/// Spins until `pred()` is true or `timeout` has passed; returns the last `pred()`. The timeout
+/// only turns a hang into a clear test failure: the test is correct as long as the condition
+/// arrives at all, so a slow machine cannot make it fail.
+template <class Pred>
+bool spin_until_for(Pred pred,
+                    std::chrono::steady_clock::duration timeout = std::chrono::seconds(10)) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (!pred()) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return pred();
+    }
+    std::this_thread::yield();
+  }
+  return true;
 }
 
 /// Shows that `threads` threads block, then that `wake` releases them, without sleeps
