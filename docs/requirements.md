@@ -11,27 +11,22 @@ This document says *what* the system must do and *how it runs*: threads, queues,
 The application is modelled on a real market-data aggregator:
 
 ```
- feed sources ──TCP──► Feed handlers ──► [MPSC ingest queue] ──► Aggregator ──► [SPSC publish queue] ──► Publisher ──TCP──► downstream clients
- (simulator)           (1 thread/src)     bounded, blocking      (1 thread)      bounded, lock-free      (1 thread)          (nc, tests, file)
+ simulated sources ──► Feed handlers ──► [MPSC ingest queue] ──► Aggregator ──► [SPSC publish queue] ──► Publisher ──TCP──► downstream clients
+ (generator per thread) (1 thread/src)     bounded, blocking      (1 thread)      bounded, lock-free      (1 thread)          (nc, tests, file)
 ```
 
-- **Feed sources** play the role of vendor feeds (in production, e.g. RFA over the network). Here a **feed simulator** process serves synthetic quotes over loopback TCP.
-- **Feed handlers** each own one source connection. They receive, frame, parse and validate updates, then enqueue them.
+- **Feed sources** play the role of vendor feeds (in production, e.g. RFA over the network). ~~Here a feed simulator process serves synthetic quotes over loopback TCP.~~ **Changed in review (DD-22):** the brief allows simulated sources inside the application, so each feed handler owns a seeded **quote generator** that writes synthetic feed lines (§6.4).
+- **Feed handlers** each own one simulated source. They generate, parse and validate updates, then enqueue them.
 - The **aggregator** is the only owner of all quote state. It keeps the latest quote per (source, instrument), works out the best bid and offer per instrument, and emits changes.
 - The **publisher** keeps the latest aggregated view and serves it to external clients over TCP, per instrument: a one-off `SNAPSHOT` or a streaming `SUBSCRIBE`.
 
 ```mermaid
 flowchart LR
-  subgraph SIM["mda_feed_sim (separate process)"]
-    S1[source A :7001]
-    S2[source B :7002]
-    S3[source C :7003]
-  end
   subgraph APP["mda_aggregator (process)"]
     direction LR
-    FH1[FeedHandler A<br/>thread]
-    FH2[FeedHandler B<br/>thread]
-    FH3[FeedHandler C<br/>thread]
+    FH1[FeedHandler A<br/>thread<br/>generator seed+0]
+    FH2[FeedHandler B<br/>thread<br/>generator seed+1]
+    FH3[FeedHandler C<br/>thread<br/>generator seed+2]
     MQ[["MPSC ingest queue<br/>bounded · mutex+condvar"]]
     AG[Aggregator<br/>thread<br/>owns QuoteBooks]
     SQ[["SPSC publish queue<br/>bounded · lock-free ring"]]
@@ -40,9 +35,6 @@ flowchart LR
   end
   C1[client: SNAPSHOT instrument]
   C2[client: SUBSCRIBE instrument]
-  S1 -- TCP lines --> FH1
-  S2 -- TCP lines --> FH2
-  S3 -- TCP lines --> FH3
   FH1 & FH2 & FH3 --> MQ --> AG --> SQ --> PB
   PB -- TCP :9000 --> C1
   PB -- TCP :9000 --> C2
@@ -55,9 +47,9 @@ flowchart LR
 ### 2.1 Ingestion
 | ID | Requirement |
 |---|---|
-| FR-1 | The app connects to **N configurable sources**, each a `host:port` with an expected source id. Each source has its own feed-handler thread. |
+| FR-1 | ~~The app connects to **N configurable sources**, each a `host:port` with an expected source id.~~ **Changed in review (DD-22):** the app runs **N configurable simulated sources**, each with a source id and its own seeded stream of feed lines. Each source has its own feed-handler thread. |
 | FR-2 | Each update carries **source id, instrument id, bid, offer, timestamp** (see the feed protocol in §5.1). |
-| FR-3 | If a connection fails or drops, the feed handler retries with bounded backoff until shutdown. The other sources keep running. |
+| FR-3 | ~~If a connection fails or drops, the feed handler retries with bounded backoff until shutdown. The other sources keep running.~~ **Removed in review (DD-22):** the sources are simulated in-process, so there are no connections to retry. |
 | FR-4 | A feed handler applies stateless validation (§2.2) before enqueueing. Invalid updates are counted and dropped, and never reach the aggregator. |
 
 ### 2.2 Validation rules
@@ -67,7 +59,7 @@ Stateless rules, checked in the feed handler (runs in parallel, close to the sou
 |---|---|
 | V-1 format | The line has the wrong number of fields, or a number fails to parse (including trailing garbage). |
 | V-2 ids | The source or instrument id is empty, longer than 32 characters, or contains characters outside `[A-Za-z0-9._-]`. |
-| V-3 source match | The update's source id differs from the id configured for this connection (stops one source from spoofing another). |
+| V-3 source match | The update's source id differs from the id configured for this source's feed handler (stops one source from spoofing another). |
 | V-4 prices | Bid or offer is NaN, infinite or ≤ 0. |
 | V-5 crossed | bid > offer. A **locked** quote (bid == offer) is accepted. |
 | V-6 timestamp | The timestamp is ≤ 0. |
@@ -123,10 +115,9 @@ Stateful rules, checked in the aggregator (they need the stored state):
 | Thread | Count | Owns | Blocks on | Wakes / exits when |
 |---|---|---|---|---|
 | **main** | 1 | config, every component object, signal mask | `sigwait()` for SIGINT/SIGTERM | A signal arrives → runs the shutdown sequence (§7) and joins all threads |
-| **FeedHandler** | 1 per source | its socket, receive buffer, line parser | `poll()` on the socket (100 ms timeout so the stop flag is checked); `push()` when the ingest queue is full | It sees the stop flag, or main calls `shutdown(fd)` |
+| **FeedHandler** | 1 per source | its quote generator (DD-22) | `push_for()` in 100 ms slices while the ingest queue is full, so the stop flag is checked | It sees the stop flag (`request_stop()`), or it has made `max_lines` lines (§6.4.3) |
 | **Aggregator** | 1 | every `QuoteBook` (single owner, **no locks**), the **pending-publish queue** (§6.1) | `pop_batch()` while the ingest queue is empty. If the pending-publish queue is not empty, it waits with a 1 ms timeout instead, so the backlog is flushed even when no ticks arrive | The ingest queue is **closed and drained** and the pending-publish queue is empty |
 | **Publisher** | 1 | the listening socket, client sockets, output buffers, the latest-view cache | `poll()` on its sockets (1 ms timeout, then drains the SPSC queue) | The aggregator has finished, the SPSC queue is empty, and the final flush is done |
-| *(sim process)* | 1 per source | its listening socket | `accept`, send pacing | SIGINT |
 
 **Signals:** main blocks SIGINT/SIGTERM **before** starting any thread, so every thread inherits the mask and only main receives the signal, through `sigwait`. No async signal handlers are needed.
 
@@ -136,8 +127,8 @@ Stateful rules, checked in the aggregator (they need the stored state):
 
 ## 5. Protocols
 
-### 5.1 Feed protocol (simulator → feed handler)
-ASCII lines ending in `\n`, comma-separated:
+### 5.1 Feed line format (generator → feed handler)
+The format of one feed message. Since DD-22 the lines are written by the quote generator inside each feed handler, not received over TCP, but the handler still parses each one as a real feed handler parses a wire message. ASCII, comma-separated (a line ends in `\n` on a stream):
 
 ```
 <source_id>,<instrument_id>,<bid>,<offer>,<timestamp_ns>\n
@@ -145,7 +136,7 @@ e.g.  SRC_A,EURUSD,1.08412,1.08419,1796993406428000000
 ```
 - `timestamp_ns` is the source's event time in nanoseconds since the epoch (int64).
 - Lines longer than 256 bytes are rejected and discarded up to the next `\n` (counts as V-1).
-- A text protocol is easy to debug (`nc localhost 7001`). A binary fixed-size frame is the documented production alternative.
+- A text format is easy to read in tests and logs. A binary fixed-size frame is the documented production alternative.
 
 ### 5.2 Publisher protocol (client ↔ publisher)
 The client sends one command per line. Responses are lines. Only two commands exist.
@@ -171,7 +162,7 @@ The client sends one command per line. Responses are lines. Only two commands ex
 | Element | `Quote { source, instrument, bid, offer, ts_ns, recv_ns }` | `BestQuoteUpdate { seq, instrument, bid, bid_src, offer, offer_src, crossed, ts_ns, recv_ns }` |
 | Capacity (default) | 65 536 | 16 384 (power of two) |
 | Implementation | `std::deque`/ring + `std::mutex` + 2 `std::condition_variable`s. Simple and obviously correct; contention is low at the target rates. | Lock-free ring buffer: `std::atomic<size_t>` head and tail, acquire/release ordering, cache-line-padded indices. |
-| **When full** | The producer **blocks** (`push` waits on `not_full`). The feed handler stops reading its socket, the kernel TCP buffer fills, and **backpressure flows to the source**, as with a real feed. | The aggregator **never blocks**. Updates that don't fit wait in the aggregator's **pending-publish queue** and are conflated per instrument, then **published in order once the ring has space** (§6.1). |
+| **When full** | The producer **blocks** (`push` waits on `not_full`). ~~The feed handler stops reading its socket, the kernel TCP buffer fills, and backpressure flows to the source, as with a real feed.~~ The feed handler stops generating until there is space, so **backpressure reaches the source** directly (DD-22; it uses `push_for` in 100 ms slices so it can see the stop flag, §6.4.2). | The aggregator **never blocks**. Updates that don't fit wait in the aggregator's **pending-publish queue** and are conflated per instrument, then **published in order once the ring has space** (§6.1). |
 | When empty | The consumer **blocks** on `not_empty` until a producer pushes or the queue is closed. `pop_batch(max=512)` drains several updates per wake-up. | The publisher sees nothing on its 1 ms poll tick and services its sockets. |
 | Close / shutdown | `close()`: later pushes fail, and `pop_batch` returns the remaining items and then signals *closed*. | The aggregator calls the ring's `close()` (release) after its last push (DD-20 Q4). The publisher exits when it sees `closed()` and then an empty ring (§6.2.2). |
 
@@ -590,6 +581,250 @@ Why it is correct:
 
 All run under the `debug`, `asan` and `tsan` presets.
 
+### 6.4 Simulated sources and feed handler design (M6, decided in review: DD-22)
+
+M6 connects the sources to the ingest queue (`BoundedMpscQueue<Quote>`, M4) and fills `Stats::ingest` (M5). The brief allows the sources to be simulated inside the application ("Sources may be simulated within the application. External network connectivity … not required. Use synthetic data only."). So each source is **a feed-handler thread that generates its own quotes**: a seeded generator writes lines in the §5.1 feed format, and the thread parses and validates them, then pushes them as a real feed handler would after receiving them (DD-22).
+
+**Dropped in review (DD-22), to keep the application small and easy to review:**
+- A separate simulator process (`mda_feed_sim`) connected over loopback TCP: an RAII `Fd`, TCP helpers, a line framer, reconnect with backoff (FR-3). The publisher's TCP side (FR-9, FR-11, FR-16) is decided at M7.
+- After the first implementation: pacing to a configured rate (a `Pacer` with 1 ms ticks), a mean-reverting random walk for prices, eight generated kinds of invalid line, and `Stats` updates batched per tick. They were replaced by the simpler choices below.
+
+| Class | Area | Threads | Role |
+|---|---|---|---|
+| `QuoteGenerator` | `sim` (`quote_generator.hpp/.cpp`) | none, no I/O | One seeded stream of feed lines for one source; each line is tagged with the rule it breaks (Q5, Q6) |
+| `BoundedMpscQueue::push_for` | `queue` | none | **New:** a push that waits at most a timeout (Q1) |
+| `FeedHandler` | `engine` (`feed_handler.hpp/.cpp`) | 1 per source | Generates, parses, validates, stamps `recv_ns`, pushes (FR-1, FR-2, FR-4) |
+
+**Dependencies:** `sim` → `core` (the line format, `RejectReason`). `engine` → `core`, `queue`, `sim`. `sim` starts no threads and does no I/O, so it is unit-tested like `core`.
+**CMake:** a new static library `mda_sim` (`src/sim/quote_generator.cpp`, links `mda_core`). `mda_engine` adds `feed_handler.cpp` and links `mda_sim`. The placeholder `apps/mda_feed_sim.cpp` and its target are deleted. Tests stay in `mda_tests` (no sockets).
+
+#### 6.4.1 `sim`: `QuoteGenerator`
+
+```cpp
+struct GeneratedLine {
+  std::string text;          // one feed line without '\n' (§5.1)
+  RejectReason expected;     // None for a valid line, else the rule it breaks (Q6)
+};
+
+class QuoteGenerator {                      // no I/O, no threads, deterministic for a seed
+public:
+  static constexpr std::size_t kInvalidCount = 8;
+  static constexpr const char* kSpoofSource = "SPOOF";   // used by the V-3 invalid line
+
+  /// Throws std::invalid_argument if instruments is empty, invalid_ratio is outside [0, 1],
+  /// an id breaks V-2, or source is kSpoofSource.
+  QuoteGenerator(std::string source, std::vector<std::string> instruments,
+                 double invalid_ratio, std::uint64_t seed);
+  GeneratedLine next(std::int64_t ts_ns);   // ts_ns comes from the caller, so tests are repeatable
+  static double base_price(std::size_t index) noexcept;   // 1.00, 1.25, 1.50, ...
+};
+```
+```
+next(ts_ns):
+  if uniform() < invalid_ratio: return invalid_[pick(8)]        # one of the fixed invalid lines
+  k     = pick(instruments.size())
+  base  = base_price(k)
+  bid   = base + base × 0.001 × u          # u uniform in [-1, 1): base ± 0.1%
+  offer = bid + base × 0.0001              # a fixed spread
+  return "<source>,<instrument k>,<bid>,<offer>,<ts_ns>", None
+```
+- **Prices (changed in review, DD-22):** the base price plus or minus a random offset of up to 0.1%, with a fixed spread. There is no state between lines, and every source quotes near the same base, so the aggregated book is realistic and is sometimes crossed across sources (which exercises the flag). ~~A random walk with mean reversion per instrument.~~ Prices are written with `std::to_chars` (fixed, 6 decimals), which is locale-independent like the parser.
+- **Invalid lines (changed in review, DD-22):** a fixed array of eight lines, one chosen at random. `{src}` is replaced by the generator's source id when it is constructed, so each line breaks exactly the rule it is tagged with (V-2 is checked before V-3, and V-3 before V-4):
+
+  | Line | Rule |
+  |---|---|
+  | `{src},EURUSD,1.1,1.2` | V-1: a field is missing |
+  | `{src},EURUSD,abc,1.2,1` | V-1: not a number |
+  | `{src},EURUSD,1.1,1.2,1,extra` | V-1: too many fields |
+  | `{src},EUR/USD,1.1,1.2,1` | V-2: bad id character |
+  | `SPOOF,EURUSD,1.1,1.2,1` | V-3: another source's id |
+  | `{src},EURUSD,-1.1,1.2,1` | V-4: negative bid |
+  | `{src},EURUSD,1.3,1.2,1` | V-5: bid above offer |
+  | `{src},EURUSD,1.1,1.2,0` | V-6: timestamp 0 |
+
+  Lines over 256 bytes are not generated; the M2 parser tests cover that limit.
+- **Different streams:** source *i* uses `seed + i`, so one `--seed` gives every source a different, repeatable stream.
+- **Random numbers:** `std::mt19937_64`, whose output the standard fixes, and doubles in [0, 1) made by hand from its top 53 bits. The standard distributions are not specified exactly, so libstdc++ and libc++ would give different lines for the same seed (Q5).
+
+#### 6.4.2 `queue`: `BoundedMpscQueue::push_for` (Q1)
+
+```cpp
+enum class PushStatus { kPushed, kTimeout, kClosed };
+PushStatus push_for(T&& item, std::chrono::nanoseconds timeout);   // item moved from ONLY on kPushed
+```
+```
+push_for(item, timeout):                 # push() and push_for() share one push_impl, like pop
+  deadline = steady_clock::now() + timeout
+  lock
+  if full and not closed_:
+    ++waiting_producers_
+    not_full_.wait_until(lock, deadline, until: not full or closed_)
+    --waiting_producers_
+  if closed_: return kClosed
+  if full:    return kTimeout            # item untouched; the caller still owns it
+  items_.push_back(move(item)); unlock; not_empty_.notify_one(); return kPushed
+```
+`waiting_producers()` also counts producers waiting in `push_for`, so the tests can see a feed handler blocked on a full queue.
+
+#### 6.4.3 `engine`: `FeedHandler`
+
+```cpp
+struct FeedConfig {
+  std::string source_id;                    // V-3: every line must carry this id
+  std::vector<std::string> instruments;
+  double invalid_ratio = 0.0;
+  std::uint64_t seed = 42;                  // the application gives source i the seed seed + i
+  std::uint64_t max_lines = 0;              // finish after this many lines; 0 = until stopped (Q4)
+  std::chrono::milliseconds poll_interval{100};   // longest push_for wait before the stop flag is seen
+};
+
+enum class FeedState : std::uint8_t { kIdle, kRunning, kFinished, kStopped };
+
+class FeedHandler {
+public:
+  /// Throws std::invalid_argument for a bad config (see QuoteGenerator).
+  /// `out` and `stats` must outlive the handler (§4, Ownership).
+  FeedHandler(FeedConfig config, BoundedMpscQueue<Quote>& out, Stats& stats);
+  ~FeedHandler();                       // calls stop()
+  // Not copyable, not movable: the thread uses `this`.
+
+  void start();                         // std::logic_error if already started
+  void request_stop() noexcept;         // sets the flag and returns at once (Q2)
+  void stop();                          // request_stop(), then join; idempotent; no-op if never started
+
+  FeedState state() const noexcept;     // kFinished: max_lines reached (observability, tests)
+  std::uint64_t lines_generated() const noexcept;
+  const std::string& source_id() const noexcept;
+
+private:
+  void run();
+  bool handle_line(const std::string& text);
+  bool push_until_stopped(Quote&& quote);
+  FeedConfig config_;
+  QuoteGenerator generator_;            // used only by the thread once started
+  BoundedMpscQueue<Quote>& out_;
+  Stats& stats_;
+  std::atomic<bool> stop_{false};
+  std::atomic<FeedState> state_{FeedState::kIdle};
+  std::atomic<std::uint64_t> lines_{0};
+  bool started_ = false;
+  std::thread thread_;                  // last member
+};
+```
+
+```
+run():                                            # feed-handler thread
+  state_ = kRunning
+  while not stop_ and (max_lines == 0 or lines < max_lines):
+    last_ts = max(system_clock now in ns, last_ts + 1)   # strictly increasing per source
+    keep_going = handle_line(generator_.next(last_ts).text)   # the tag is only for the tests
+    lines_ = ++lines
+    if not keep_going: break                     # stopping while the queue was full
+  state_ = stop_ ? kStopped : kFinished
+
+handle_line(text):                                # Stats updated per line (changed in review)
+  q = parse_quote_line(text)                      # V-1
+  if not q: rejected[Format].add(); return true
+  reason = validate(*q, config_.source_id)        # V-2..V-6
+  if reason != None: rejected[reason].add(); return true
+  q->recv_ns = steady_clock now in ns             # "received" = decoded by the handler (Q7)
+  if not push_until_stopped(move(*q)): return false
+  accepted.add(); return true
+
+push_until_stopped(quote):                        # waits while the queue is full (backpressure)
+  loop:
+    switch out_.push_for(move(quote), config_.poll_interval):
+      kPushed:  return true
+      kClosed:  request_stop(); return false      # closed under us: nothing more to do
+      kTimeout: if stop_: return false            # the quote was never accepted: dropped (Q1)
+```
+**No pacing (changed in review, DD-22):** a source generates as fast as the ingest queue takes its lines, so the queue is usually full and the sources run at the aggregator's speed. A fixed rate can be added later with one sleep per line.
+
+Why it is correct:
+- **Backpressure (§6):** while `push_until_stopped` waits, the source generates nothing, so a full ingest queue slows every source down to the aggregator's speed. No accepted update is dropped while running.
+- **Stop is seen within about one `poll_interval`:** between lines, and in the `push_for` slices while the queue is full. `Application` (M8) calls `request_stop()` on every handler and then `stop()` on each, so shutdown takes about one interval in total, not one per source (Q2).
+- **A full queue at shutdown (§7):** the handlers are stopped and joined *before* the ingest queue is closed, and the aggregator is still running, popping batches. A handler blocked on a full queue therefore gets its push through within one aggregator batch; that quote is accepted and will be aggregated, and the handler sees the flag right after. `push_for` matters only when nothing drains the queue (a test with no consumer, or `Application` unwinding after an error): then the push times out and the handler drops that quote. It was never accepted into the queue, so FR-14 ("every update already accepted is aggregated") still holds.
+- **Sources are independent:** each handler has its own thread and generator. They share only the queue (mutex) and `Stats` (atomics).
+- **Shared state:** `stop_`, `state_` and `lines_` are atomics, read by other threads only for observability. No data is published through them. The generator is used only by the thread once it has started; `start()` happens-before everything the thread does.
+- **Line accounting:** `lines_generated()` = `accepted` + Σ`rejected`, apart from at most one quote dropped at stop. The tests use this.
+- **An exception escaping `run()`** ends the process through `std::terminate`, as for the aggregator (DD-21 Q8). Nothing in the loop reports errors by exception, so this means out of memory.
+
+#### 6.4.4 Changes to other sections (applied after approval)
+
+| Where | Change |
+|---|---|
+| FR-1 | Changed in review: N configurable **simulated** sources, each with a source id and its own seeded stream; one feed-handler thread each. |
+| FR-3 | Removed in review: there are no connections to retry. |
+| FR-4 | Unchanged: validation before enqueueing. |
+| §1 diagram and text, §8 diagram | The feed sources are generators inside the feed-handler threads, not a separate process over TCP. |
+| §4 | FeedHandler row: owns its generator; blocks in `push_for` while the queue is full; exits on the stop flag or at `max_lines`. The simulator process row is removed. |
+| §5.1 | Stays as the **line format** the generator writes and the handler parses, including the 256-byte limit. The "`nc localhost 7001`" note is removed. |
+| §7 diagram | "set stop flag, shutdown(fd)" becomes "`request_stop()` on every handler". |
+| §9, §10 | `FeedSimulator` and `mda_feed_sim` are removed. `mda_aggregator` takes `--sources SRC_A,SRC_B,SRC_C --instruments … --invalid-ratio … --seed …` (parsed in M8). The publisher options stay until M7 decides. |
+| Roadmap | M6 becomes "simulated sources and feed handler". The M8 end-to-end test runs the application alone (no simulator process). The demo commands change to match. |
+
+#### 6.4.5 Open questions (decided in review: DD-22)
+
+All recommendations were accepted (#63). Q3 was changed afterwards, when the generator was simplified (#64–#65).
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| Q1 | How does `stop()` end a push blocked on a full ingest queue? | (a) add `push_for` (timed push) to `BoundedMpscQueue`; the handler retries in `poll_interval` slices and gives up only when stop is requested; (b) keep the blocking `push` and rely on §7: the aggregator is still draining, so the push completes; (c) `stop()` closes the ingest queue | **(a).** Under §7, (a) and (b) behave the same: the push completes. (a) also guarantees that `stop()` and the destructor return when nothing drains the queue (a test with no consumer, or `Application` unwinding after an error), where (b) hangs. (c) would break the other handlers' pushes and take the queue's close away from the shutdown order. Cost: one function in the M4 queue (a change to DD-20's interface) and four queue tests. |
+| Q2 | How does `stop()` reach the thread? | (a) an atomic flag checked between lines and in every wait, plus `request_stop()` so all handlers are signalled before any is joined; (b) only `stop()` (flag and join, one handler at a time) | **(a).** With (b), stopping N handlers that are blocked on a full queue takes up to N × 100 ms. `request_stop()` is one line. |
+| Q3 | Pacing | (a) 1 ms ticks: lines owed since the start are made in a burst each tick, at most 512 per tick; no catch-up after a backpressure wait; rate 0 = no pacing (your answer in #61); (b) one sleep per line | ~~**(a).**~~ **Changed in review (#65): no pacing for now.** Sources run as fast as the queue takes their lines. |
+| Q4 | `max_lines` in `FeedConfig` | (a) add it: the handler finishes after N lines (`kFinished`); (b) leave it out: the handler always runs until stopped | **(a).** Tests can then check exact counts against a generator with the same seed, without stopping at a random point. M8's end-to-end test can use it to compare the final view with the expected one. |
+| Q5 | Random numbers | (a) `mt19937_64` plus our own bits-to-double mapping; (b) `std::uniform_real_distribution` | **(a).** The engine is specified exactly; the distributions are not, so (b) would give different streams for the same seed under GCC and Clang (libc++). |
+| Q6 | Does the generator know the validation rules? | (a) each line carries the `RejectReason` it should get, so `sim` depends on `core`; (b) the generator only writes text | **(a).** The tests can check every generated line against `parse_quote_line` and `validate`, so a wrong invalid line is caught, and the feed-handler tests can compare `Stats::ingest` with the tags exactly. The generator writes quotes, so it is domain code and may depend on `core`. |
+| Q7 | Which clock stamps `recv_ns`, and when | (a) `steady_clock`, per line, after validation (the moment the handler has a valid quote: the equivalent of "received and decoded"); (b) `system_clock` | **(a).** `recv_ns` is for latency inside the process (feed handler → publisher, §11), which needs a clock that never jumps. Comparing with the source's `ts_ns` (from `system_clock`, like an exchange's event time) would need (b); it is not a requirement. |
+| Q8 | Where does the generator live? | (a) `sim`, a separate area and library with no threads and no I/O; (b) `core` | **(a).** The core holds the production rules. Keeping synthetic data in its own area means a real feed replaces one library and one member of `FeedHandler` (the line source) without touching `core`. |
+
+#### 6.4.6 Tests (`mda_tests`; no sockets)
+
+**How the threaded tests avoid sleeps:** they wait on observable states with `spin_until_for` (10 s deadline that fails the test instead of hanging it): `state() == kFinished`, `waiting_producers()` or `lines_generated()`. Counters are read after `stop()` (the join gives happens-before), because a relaxed counter is not a synchronisation channel (M5 learning). To show that `stop()` returns promptly with no consumer on a full queue, `stop()` runs on a helper thread and must return within the deadline. No test asserts a tight time. **One test sleeps**, and not for correctness: see `BlockedQuoteSurvivesPushTimeouts`.
+
+`QuoteGenerator` (`tests/unit/sim/quote_generator_test.cpp`):
+- `SameSeedSameLines` (2 000 lines, same timestamps), `DifferentSeedsDifferentStreams`.
+- `EveryLineMatchesItsTag`: 100 000 lines at ratio 0.2; each line through `parse_quote_line` and `validate` gives exactly its tag.
+- `EveryInvalidLineOccurs`: at ratio 1, all eight lines and all six rules appear, and no line is valid.
+- `ValidPricesAreBasePlusOrMinusOffset`: 100 000 lines, each uncrossed and within 0.1% of its base price.
+- `InvalidRatioTest` (table: 0, 0.01, 0.1, 0.5, 1; 100 000 lines): the invalid fraction is within ±0.005, over 5 standard deviations at 0.1, so the check finds bias and cannot fail by chance.
+- `QuoteGeneratorConstructorTest` (table): no instruments; ratio below 0, above 1, NaN; bad or empty source id; bad instrument id; the reserved `SPOOF` source id. `NonPositiveTimestampThrows`.
+
+`BoundedMpscQueue::push_for` (`tests/unit/queue/bounded_mpsc_queue_test.cpp`): `OnFullTimesOutAndKeepsItem` (zero timeout: `kTimeout`, and a long string item is not moved from); `PushesAtOnceWhenThereIsSpace`; `BlocksUntilPop` (60 s timeout; `waiting_producers() == 1`, then a pop gives `kPushed`); `WokenByCloseKeepsItem`; `AfterCloseReturnsClosed`.
+
+`FeedHandler` (`tests/unit/engine/feed_handler_test.cpp`, real queue and thread):
+- `CountsMatchGeneratorTags` (table: ratios 0, 0.3, 1): `max_lines` 10 000, queue capacity 16 384, so no consumer is needed. After `kFinished` and `stop()`: `accepted` and every `rejected[r]` equal the counts of the tags from a second generator with the same seed, and the queue holds exactly the valid lines, in order, with matching fields (`ts_ns` aside). This covers each rule, V-3 spoofing included, through the real handler.
+- `RecvNsStampedAndTimestampsIncrease`: every quote's `recv_ns` lies between a `steady_clock` read before `start()` and one after `stop()`; `ts_ns` strictly increases.
+- `SeveralSourcesKeepTheirOrder`: three handlers with seeds 1, 2, 3 on one queue, `max_lines` 5 000 each; each source's quotes arrive complete and in order, and `accepted` sums over the three.
+- `BackpressureBlocksSourceUntilDrained`: capacity 4, `max_lines` 1 000, `poll_interval` 1 ms. The handler blocks (`waiting_producers() == 1`, `lines_generated()` below 1 000); the test then drains until `kFinished` and gets all 1 000 quotes in order.
+- `BlockedQuoteSurvivesPushTimeouts`: capacity 1, `poll_interval` 1 ms, `max_lines` 2. The second quote waits through many `push_for` timeouts and must still arrive. It is the suite's one sleep (50 ms): a correct handler passes whatever its length, even zero; the sleep only gives a handler that drops on timeout time to show it (added after the mutation run).
+- `StopWhileBlockedOnFullQueue`: capacity 1, no consumer. After `waiting_producers() == 1`, `stop()` returns. The queue holds one quote, `accepted` = 1, and the blocked quote was dropped (Q1).
+- `ShutdownOrderDeliversBlockedQuote` (§7): as above, but a helper thread calls `stop()` while the test pops. After `stop()` returns, the quotes popped plus those left in the queue equal `accepted` exactly: nothing accepted is lost.
+- `StopWhileRunningFlatOut`: no limit, a consumer thread draining; `stop()` returns.
+- `ClosedQueueStopsHandler`: a queue closed under the handler ends it (`kStopped`).
+- `FeedHandlerLifecycle`: `stop()` without `start()`; `stop()` twice; destructor while running; `start()` twice throws; the constructor rejects a bad source id.
+
+All of these run under the `debug`, `asan` and `tsan` presets. **Mutation check** (temporary, not committed, run on the simplified code), and what caught each mutation:
+
+| Mutation | Caught by |
+|---|---|
+| No V-3 check (validate against the quote's own source) | `CountsMatchGeneratorTags/MostlyValid`, `/AllInvalid`, `SeveralSourcesKeepTheirOrder` |
+| Blocking `push` instead of `push_for` | `StopWhileBlockedOnFullQueue`, `DestructorWhileRunningJoins` (timeouts) |
+| Drop the quote on any `push_for` timeout | `BlockedQuoteSurvivesPushTimeouts` (added: every other test drains faster than the timeout) |
+| `accepted` not counted | seven tests, e.g. `SeveralSourcesKeepTheirOrder`, `BackpressureBlocksSourceUntilDrained` |
+| V-1 rejections not counted | `CountsMatchGeneratorTags/MostlyValid`, `/AllInvalid` |
+| `recv_ns` not stamped | `RecvNsStampedAndTimestampsIncrease`, `BackpressureBlocksSourceUntilDrained` |
+| Closed queue does not stop the handler | `ClosedQueueStopsHandler` |
+| State always `kFinished` | `StopWhileBlockedOnFullQueue`, `StopWhileRunningFlatOut`, `ClosedQueueStopsHandler`, and others |
+| Spoof line tagged valid | `EveryLineMatchesItsTag`, `EveryInvalidLineOccurs`, `SeveralSourcesKeepTheirOrder`, and others |
+| `{src}` replaced by a wrong id | `EveryLineMatchesItsTag`, `CountsMatchGeneratorTags` |
+| Offset of 1% instead of 0.1% | `ValidPricesAreBasePlusOrMinusOffset` |
+| Offer below bid | twelve tests, generator and handler |
+| Timestamps not forced to increase (plain `system_clock`) | **Not caught.** The guard is for a system clock that steps back, which a test cannot cause without an injected clock. |
+
+**Implementation notes** (flagged for review): the handler parses into an `std::optional` and checks it before validating, so clang-tidy can follow the optional access. The `push_for` retry has a `NOLINTNEXTLINE(bugprone-use-after-move)` with its reason: `push_for` moves only on success.
+
+
 ---
 
 ## 7. Clean shutdown sequence
@@ -603,7 +838,7 @@ sequenceDiagram
   participant PQ as Publish SPSC
   participant PB as Publisher
   M->>M: sigwait() returns SIGINT
-  M->>FH: set stop flag, shutdown(fd)
+  M->>FH: request_stop() on every handler
   FH-->>M: threads exit (join)
   M->>IQ: close()
   AG->>IQ: pop_batch drains remainder → closed
@@ -615,7 +850,7 @@ sequenceDiagram
   PB-->>M: thread exits (join)
   M->>M: print final stats, return 0
 ```
-The order is upstream to downstream, so nothing accepted is lost and no thread waits on a queue that will never be fed again.
+A feed handler blocked on a full ingest queue gets its push through, because the aggregator is still popping at that point. Its `push_for` waits in 100 ms slices, so it also returns if nothing drains (§6.4.3). The order is upstream to downstream, so nothing accepted is lost and no thread waits on a queue that will never be fed again.
 
 ---
 
@@ -624,7 +859,6 @@ The order is upstream to downstream, so nothing accepted is lost and no thread w
 ```mermaid
 sequenceDiagram
   autonumber
-  participant SIM as Feed simulator (SRC_B)
   participant FH as FeedHandler B thread
   participant IQ as Ingest MPSC queue
   participant AG as Aggregator thread
@@ -632,14 +866,13 @@ sequenceDiagram
   participant PB as Publisher thread
   participant CL as Client subscribed to EURUSD
 
-  SIM->>FH: TCP "SRC_B,EURUSD,1.0842,1.0845,T0\n"
-  Note over FH: poll() readable → recv() into buffer<br/>stamp recv_ns = T1
-  FH->>FH: frame line, parse fields (V-1)
-  FH->>FH: validate V-2…V-6
+  FH->>FH: generator writes "SRC_B,EURUSD,1.0842,1.0845,T0"
+  FH->>FH: parse fields (V-1)
+  FH->>FH: validate V-2…V-6, stamp recv_ns = T1
   alt invalid
     FH->>FH: ++rejected[rule], drop
   else valid
-    FH->>IQ: push(Quote) — blocks if full (backpressure to TCP)
+    FH->>IQ: push_for(Quote) — waits while full (backpressure to the source)
   end
   IQ-->>AG: pop_batch() wakes (not_empty)
   AG->>PQ: flush pending-publish queue first (in order, while space)
@@ -677,20 +910,20 @@ sequenceDiagram
 | `SpscRing<T>` | template | unit tests plus 1×1 stress under TSAN (ordering, wrap-around, full/empty) |
 | `PendingPublishQueue` | single-threaded class | unit tests: FIFO order, replace in place keeps slot, at most one entry per instrument, flush stops at the first failed push |
 | `Aggregator` | thread plus core | tests drive its `process(batch)` core directly with no threads, including a tiny ring to force conflation and check publish order; one threaded test with the real queues |
-| `FeedHandler` | thread plus socket | integration test against an in-test TCP server (socketpair or loopback) |
+| `FeedHandler` | thread plus generator | threaded unit tests with a real ingest queue: counts per rule against the generator's tags, backpressure, stop in every state (§6.4.6) |
 | `Publisher` | thread plus sockets | integration test: `SNAPSHOT <instr>` (known/unknown), `SUBSCRIBE <instr>` (image then stream, only the subscribed instrument), bad command, slow-client disconnect |
-| `FeedSimulator` | library plus `mda_feed_sim` binary | seeded random walk, configurable rate/instruments/invalid-ratio; used by the end-to-end test |
-| `Application` | wiring | end-to-end: start the simulator and the app, subscribe, send SIGINT, check exit 0 and the final view |
+| `QuoteGenerator` | pure class (`sim`) | seeded; base price ± a random offset; fixed invalid lines at a ratio; same seed gives the same lines; every line checked against the parser and validator |
+| `Application` | wiring | end-to-end: start the app with simulated sources, subscribe, send SIGINT, check exit 0 and the final view |
 
 ---
 
 ## 10. Configuration (CLI)
 ```
-mda_feed_sim  --sources SRC_A:7001,SRC_B:7002,SRC_C:7003 --instruments EURUSD,GBPUSD,USDJPY
-              --rate 1000 --invalid-ratio 0.01 --seed 42
-mda_aggregator --source SRC_A=127.0.0.1:7001 --source SRC_B=127.0.0.1:7002 ...
-              --listen 9000 [--ingest-capacity 65536] [--publish-capacity 16384]
+mda_aggregator --sources SRC_A,SRC_B,SRC_C --instruments EURUSD,GBPUSD,USDJPY
+               [--invalid-ratio 0.01] [--seed 42]
+               --listen 9000 [--ingest-capacity 65536] [--publish-capacity 16384]
 ```
+Changed in review (DD-22): `mda_feed_sim` and the `--source ID=host:port` options are removed. Source *i* in `--sources` gets the seed `seed + i`. The publisher options (`--listen`) stay until M7 decides on the publisher (DD-22).
 
 ---
 
@@ -700,7 +933,7 @@ mda_aggregator --source SRC_A=127.0.0.1:7001 --source SRC_B=127.0.0.1:7002 ...
 | Out-of-order updates | V-7 in `QuoteBook::apply` (planned as part of the core). |
 | Stale quote expiry | An injected `IClock`, plus a TTL check when the aggregator computes the best price. The aggregator wakes on a timer (`pop_batch` with a timeout) so expiry still happens when no updates arrive. |
 | Async consumers / backpressure | Already structural: ordered conflation in front of the SPSC ring, and slow-client disconnect. Next steps: per-client conflation instead of disconnect, credit-based flow control. |
-| Benchmarking | `recv_ns` is carried end to end, so the publisher can histogram latency. A `bench/` target drives the simulator at full speed. |
+| Benchmarking | `recv_ns` is carried end to end, so the publisher can histogram latency. A `bench/` target runs the generators flat out (they are unpaced since DD-22). |
 | Logging / monitoring | `Stats` counters printed at shutdown. A logger interface, or a metrics endpoint separate from the client protocol, can be added without touching the core. |
 | Scaling | Shard instruments by hash across K aggregator threads, each with its own MPSC and SPSC queues. The `QuoteBook` code doesn't change. |
 
@@ -708,6 +941,7 @@ mda_aggregator --source SRC_A=127.0.0.1:7001 --source SRC_B=127.0.0.1:7002 ...
 
 ## 12. Out of scope and known limitations
 - No authentication or TLS. Localhost only.
+- Sources are simulated in-process (DD-22): there is no network feed, reconnect or feed-side TCP backpressure. A real feed replaces the generator inside `FeedHandler`; everything from the parser on stays.
 - No persistence or recovery: the view is rebuilt from the feeds after a restart.
 - Prices are `double`: we only compare them, never do arithmetic on them. Fixed-point ticks are the production alternative.
 - Linux only (POSIX sockets, `poll`, `sigwait`).
