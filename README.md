@@ -1,6 +1,6 @@
 # market-data-aggregator
 
-A C++17 market data aggregation service. Feed handlers generate quotes from several simulated sources inside the application. A single aggregator thread keeps the latest valid quote for each source and instrument and computes the best bid and offer for each instrument. A publisher serves the result to clients over TCP.
+A C++17 market data aggregation service. Feed handlers generate quotes from several simulated sources inside the application. A single aggregator thread keeps the latest valid quote for each source and instrument and computes the best bid and offer for each instrument. A publisher serves the result to clients over TCP on 127.0.0.1 (`SNAPSHOT <instrument>`, `SUBSCRIBE <instrument>`).
 
 > **Status:** in development (milestone M1, build skeleton). See [docs/roadmap.md](docs/roadmap.md) for the plan and [docs/requirements.md](docs/requirements.md) for the specification.
 
@@ -56,7 +56,7 @@ All targets compile with `-Wall -Wextra -Wpedantic -Werror`.
 
 | Path | Content |
 |---|---|
-| `include/mda/`, `src/` | The libraries: `mda_core`, `mda_queue`, `mda_sim`, `mda_engine` |
+| `include/mda/`, `src/` | The libraries: `mda_core`, `mda_queue`, `mda_sim`, `mda_net`, `mda_engine` |
 | `apps/` | The `mda_aggregator` executable |
 | `tests/` | GoogleTest suites |
 | `cmake/` | Sanitizer options and toolchain checks |
