@@ -1084,6 +1084,173 @@ All run under the `debug`, `asan` and `tsan` presets; the new tests also passed 
 - `received` is not added to on empty drains (every 1 ms while idle).
 - `send_line` takes a `const Fd&`; `listen_tcp` and `accept_client` use `SOCK_NONBLOCK | SOCK_CLOEXEC` (Linux-specific, §12). Three `reinterpret_cast`s to `sockaddr*` carry a `NOLINT` with the reason (the POSIX API).
 
+### 6.6 Application wiring and shutdown (M8, decided in review: DD-24)
+
+M8 connects the M4–M7 components into the `mda_aggregator` process: command line in, signals, start, the §7 shutdown, the final stats. Nothing new is concurrent: `Application` only calls `start()` and `stop()` on the existing threads in a fixed order.
+
+| Class / function | Area | Threads | Role |
+|---|---|---|---|
+| `AppConfig`, `parse_args`, `usage` | `core` (`cli.hpp/.cpp`) | none, no I/O | Parses and validates the §10 options (FR-15). Pure: argv in, config or error message out |
+| `format_stats` | `core` (`stats.hpp`, `stats.cpp`) | none, no I/O | The FR-13 printout as a string, one `name value` line per counter |
+| `QuoteBook::current` | `core` (`quote_book.hpp`) | none | The image last emitted for the instrument (`std::optional<BestQuoteUpdate>`), so a test can compare what a subscriber saw with the final view (Q3) |
+| `Application` | `engine` (`application.hpp/.cpp`) | starts 2 + N | Owns the queues, `Stats` and every component; `start()` downstream first; `stop()` in the §7 order |
+| `main` | `apps/mda_aggregator.cpp` | main | Parse; block SIGINT/SIGTERM; build and start `Application`; `sigwait`; stop; print stats; exit code |
+
+#### 6.6.1 Interfaces
+
+```cpp
+// core/cli.hpp
+struct AppConfig {
+  std::vector<std::string> sources;       // --sources A,B,C          required
+  std::vector<std::string> instruments;   // --instruments X,Y        required
+  double invalid_ratio = 0.01;            // --invalid-ratio          [0, 1]
+  std::uint64_t seed = 42;                // --seed                   source i gets seed + i
+  std::uint32_t rate = 0;                 // --rate                   lines/s per source, 0 = unpaced
+  std::uint16_t port = 9000;              // --listen                 0..65535, 0 = any free port (Q2)
+  std::size_t ingest_capacity = 65536;    // --ingest-capacity        >= 1
+  std::size_t publish_capacity = 16384;   // --publish-capacity       power of two
+  std::uint64_t max_lines = 0;            // --max-lines              per source, 0 = unlimited (tests)
+};
+struct CliResult {
+  std::optional<AppConfig> config;        // set on success
+  bool help = false;                      // --help: print usage, exit 0
+  std::string error;                      // set on failure, e.g. "--listen: not a port: 9x"
+};
+CliResult parse_args(const std::vector<std::string_view>& args);  // args without argv[0]
+std::string usage();
+
+// core/stats.hpp
+std::string format_stats(const Stats& stats);  // read after every writer is joined
+
+// engine/application.hpp
+class Application {
+public:
+  explicit Application(const AppConfig& config); // builds everything; starts no thread.
+                                                 // Throws std::system_error (port busy) or
+                                                 // std::invalid_argument (e.g. source "SPOOF")
+  ~Application();                                // calls stop()
+  // not copyable, not movable (the threads hold references to members)
+  void start();                                  // publisher, aggregator, feed handlers
+  void stop();                                   // §7 order; idempotent; no-op if never started
+  std::uint16_t port() const noexcept;           // the bound port (port 0 in tests)
+  const Stats& stats() const noexcept;           // final only after stop()
+  const QuoteBooks& books() const noexcept;      // read only after stop()
+  bool feeds_done() const noexcept;              // every handler reached max_lines (tests)
+private:                                         // declaration order = construction order
+  Stats stats_;
+  BoundedMpscQueue<Quote> ingest_;
+  SpscRing<BestQuoteUpdate> publish_;
+  Publisher publisher_;                          // binds the port in its constructor (FR-15)
+  Aggregator aggregator_;
+  std::vector<std::unique_ptr<FeedHandler>> feeds_; // FeedHandler is not movable
+};
+```
+
+Members are destroyed in reverse order, so even when a constructor or `start()` throws, the destructors run feeds → aggregator → publisher → queues: the §7 order.
+
+#### 6.6.2 Pseudocode
+
+```
+main(argc, argv):
+  r = parse_args(argv[1..])
+  if r.help:   print usage() to stdout; return 0
+  if r.error:  print "mda_aggregator: " + error + "\n" + usage() to stderr; return 2
+  set = {SIGINT, SIGTERM}
+  pthread_sigmask(SIG_BLOCK, set)                  # first, before any thread exists:
+                                                   # every thread inherits the mask
+  try:
+    Application app(*r.config)                     # port bound, generators checked
+    app.start()
+    print "listening on 127.0.0.1:" + app.port()   # stdout, flushed: the readiness line
+    sigwait(set, &sig)                             # the only place a signal is taken
+    print "stopping on " + name(sig) to stderr
+    app.stop()
+    print format_stats(app.stats()) to stdout
+    return 0
+  catch std::exception e:                          # start-up failure (port busy, bad id)
+    print "mda_aggregator: " + e.what() to stderr; return 1     # ~Application stops threads
+
+Application::start():
+  publisher_.start(); aggregator_.start()          # downstream first: no update waits
+  for f in feeds_: f.start()                       # for a consumer that is not running
+
+Application::stop():                               # §7
+  for f in feeds_: f.request_stop()                # all signalled before any join (DD-22 Q2)
+  for f in feeds_: f.stop()                        # join; a full-queue push gives up ≤ 100 ms
+  aggregator_.stop()                               # close ingest, drain, flush pending,
+                                                   # close the ring, join
+  publisher_.stop()                                # ring closed: drain everything, close
+                                                   # clients, join
+```
+
+Risks, one line each:
+- **Signal before the mask:** the mask is the first thing `main` does after parsing, and parsing starts no thread. The mask mutation below checks it.
+- **Signal to another thread:** impossible, every thread inherits the blocked mask; only `sigwait` in main takes SIGINT/SIGTERM.
+- **Second Ctrl-C during shutdown:** stays blocked and pending, so it is ignored; shutdown is bounded (feed handler ≤ 100 ms or `1 s / rate`, then drains).
+- **Process test sends SIGINT too early:** it waits for the readiness line, which is printed after the mask and `start()`.
+- **A throw after some threads started:** `~Application` → `stop()`; each component's `stop()` is a no-op if it never started.
+- **SIGPIPE:** the publisher sends with `MSG_NOSIGNAL` (M7); no other writes to sockets.
+- **Lost quotes:** none accepted are lost, because feeds are joined before the ingest queue is closed (§7, M5/M6 proofs unchanged).
+
+#### 6.6.3 Open questions (decided in review: all recommendations accepted, #83)
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| Q1 | Where does the signal code live? | (a) in `main`, about 10 lines, covered by the process test; (b) an RAII `ShutdownSignals` class in `engine` that blocks in its constructor and restores the mask in its destructor | **(a).** Only one place blocks signals, and the process never needs the old mask back. |
+| Q2 | `--listen 0` | (a) allowed: the kernel picks a free port, and `main` prints the bound port in its readiness line; (b) rejected as a bad port | **(a).** The process test needs it to avoid fixed ports, and the readiness line tells it when SIGINT is safe. |
+| Q3 | How a test reads the final view | (a) `QuoteBook::current()` in `core` plus `Application::books()` after `stop()`; (b) a `SNAPSHOT` per instrument before stopping | **(a).** (b) races with the feeds still running, and after `stop()` there is no publisher to ask. |
+| Q4 | Option syntax | (a) `--name value` only, each option at most once, unknown options and stray words are errors, lists are comma-separated with no empty or duplicate items, ids must pass V-2, numbers parse fully with `from_chars`; (b) also accept `--name=value` | **(a).** One form, simplest to table-test. |
+| Q5 | Required options and defaults | (a) `--sources` and `--instruments` required; the rest default as in §10 (`--listen 9000`, `--invalid-ratio 0.01`, `--seed 42`, `--rate 0`, 65536 / 16384, `--max-lines 0`); (b) defaults for the lists too (`SRC_A,SRC_B` / `EURUSD,GBPUSD`) | **(a).** §10 writes them as required, and FR-15 names "no sources" as bad configuration. |
+| Q6 | Exit codes | (a) 0 after a clean shutdown or `--help`; 2 for a bad command line (with usage); 1 for a start-up failure (port busy, an id the generator rejects); (b) 1 for every failure | **(a).** The usual convention, and the process test can tell the two failures apart. |
+| Q7 | Stats output | (a) `format_stats` in `core` returns `name value` lines (`accepted 1234`, `rejected.ids 3`, ... `slow_clients 0`), `main` prints them to stdout; messages go to stderr; (b) one summary line | **(a).** Easy to read and to `grep` in the process test. |
+| Q8 | All feeds finish (`--max-lines`) before any signal | (a) keep running and serving clients until SIGINT/SIGTERM; (b) shut down by itself | **(a).** One way to stop. `--max-lines` exists for tests, which stop the application themselves. |
+
+#### 6.6.4 Tests
+
+`tests/unit/core/cli_test.cpp` (named table rows):
+- `CliAccepts/<row>`: `Minimal` (all defaults), one row per option set to a non-default value, `AllOptions`, `Help`, `ListenZero`.
+- `CliRejects/<row>`: `NoArgs`, `MissingSources`, `MissingInstruments`, `EmptyList`, `EmptyItem` (`A,,B`), `DuplicateSource`, `BadId` (`EUR/USD`), `UnknownOption`, `StrayWord`, `MissingValue`, `RepeatedOption`, `PortNotNumber`, `PortTooBig` (65536), `PortNegative`, `PortTrailingGarbage` (`9000x`), `RatioBelowZero`, `RatioAboveOne`, `RatioNan`, `SeedNotNumber`, `RateNegative`, `IngestCapacityZero`, `PublishCapacityNotPowerOfTwo`, `PublishCapacityZero`, `MaxLinesNotNumber`. Each row also checks that the message names the option.
+- `FormatStats.PrintsEveryCounter`: known counter values in, exact text out.
+- `QuoteBookCurrent`: empty before the first update, equal to the last emitted update after each step (added to the M3 scenario checker, so every existing row checks it).
+
+`tests/unit/engine/application_test.cpp` (in the test process, port 0):
+- `EndToEnd/<row>`: rows `Default` (3 sources, 2 instruments, `invalid_ratio` 0.05, 500 lines per source), `TinyQueues` (ingest capacity 1, publish capacity 1: backpressure and conflation), `Paced` (`rate` 2000, 100 lines). A `TestClient` subscribes to every instrument, and a reader thread reads until EOF and counts the `OK`s; the test waits for both `OK`s and for `feeds_done()`, then calls `stop()`. Checks: the reader's last `BBO` per instrument equals `format_bbo(*books().find(i)->current())`; `seq` strictly increases per instrument; `received == published`; `processed == accepted`; `emitted == published + conflated`; `accepted + Σ rejected == sources × max_lines`; `slow_clients == 0`; the reader saw EOF.
+- `StopBeforeFeedsFinish/<row>`: `DefaultQueues`, `TinyQueues` (added after the mutation run, see below). Unlimited lines; `stop()` once more than 100 updates were emitted; the same counter identities hold.
+- `Application.StopIsIdempotentAndSafeWithoutStart`, `BusyPortThrowsBeforeAnyThread`, `SpoofSourceThrows`.
+
+`tests/e2e/process_test.cpp` (executable `mda_e2e_tests`; it runs the built `mda_aggregator`, whose path is a compile definition; spawned with `posix_spawn` with an empty signal mask and SIGINT/SIGTERM at their defaults; stdout and stderr through pipes; a deadline on every wait):
+- `Signals/<row>`: `Sigint`, `Sigterm` (`--rate 1000`, `SUBSCRIBE EURUSD`), `SigintUnderLoad` (unpaced, both queues of size 1, `SNAPSHOT GBPUSD`; added after the mutation run). Read the readiness line, send the command and read its reply, send the signal; expect exit code 0, every counter name, and the counter identities in the printed values; the client sees EOF.
+- `Process.SecondSignalDuringShutdownIsIgnored` (added after the mutation run): `--rate 1`, SIGINT, wait for `stopping on SIGINT` on stderr, SIGINT again; exit code 0 and balanced counters.
+- `BadCommandLine/<row>`: `NoSources`, `UnknownOption`, `BadPort`: exit code 2, the message and the usage on stderr, nothing on stdout.
+- `Process.HelpExitsZero`, `Process.BusyPortExitsOne`, `Process.SpoofSourceExitsOne`.
+
+#### 6.6.5 Mutation check (results)
+
+18 mutations, each applied alone, built and run against both test executables. The first run had 5 survivors; three tests were added for them (marked above), and the survivors were re-run five times.
+
+| Mutation | Result | Caught by / why not |
+|---|---|---|
+| Start upstream first (feeds, aggregator, publisher) | not caught: **equivalent** | Quotes wait in the ingest queue, and updates in the ring, until their consumer starts. Downstream-first only avoids that wait |
+| No `request_stop` loop before the joins | not caught: **equivalent** | `FeedHandler::stop()` requests the stop itself; the handlers then stop one after another instead of together, which is only slower |
+| `aggregator_.stop()` before the feeds are joined | not caught: **equivalent** (8 of 10 runs; see the open point) | A push into the closed queue fails and the handler stops; `accepted` counts only successful pushes, so every accepted quote is still processed (DD-20 Q3). The §7 order is defence in depth |
+| `publisher_.stop()` before `aggregator_.stop()` | caught 5/5 after the fix (missed before) | `StopBeforeFeedsFinish/TinyQueues`: the aggregator has updates to flush into a ring nobody drains |
+| No `publisher_.stop()` | caught | `StopBeforeFeedsFinish`, `StopIsIdempotent…` (the ring is never drained) |
+| Block the signals after `start()` | caught 5/5 after the fix (missed before) | `SecondSignalDuringShutdownIsIgnored`. The first signal always reaches `main`, because on Linux `sigwait` unblocks it in the waiting thread, and the kernel tries the main thread first |
+| Print the stats before `app.stop()` | caught 5/5 after the fix (missed before) | `Signals/SigintUnderLoad`: in-flight quotes and pending updates unbalance the counters |
+| No flush of the readiness line | caught | `Signals/*` (deadline) |
+| Exit code 1 for a bad command line | caught | `BadCommandLine/*` |
+| `current()` with `seq` 1 | caught | `EndToEnd/*`, M5 scenario rows |
+| `current()` with the wrong `ts_ns` | caught | `QuoteBookScenario/*` (the new per-step check) |
+| `format_stats` without `received` | caught | `FormatStats`, `Signals/*` |
+| `--listen` parsed into 32 bits | caught | `CliRejects/PortTooBig`, `BadCommandLine/BadPort` |
+| Any publish capacity ≥ 1 | caught | `CliRejects/PublishCapacityNotPowerOfTwo` |
+| NaN ratio accepted | caught | `CliRejects/RatioNan` |
+| Duplicate ids accepted | caught | `CliRejects/Duplicate*` |
+| Repeated option accepted | caught | `CliRejects/Repeated*` |
+| Every source gets the same seed | not caught (8 of 9 runs; see the open point): **gap, accepted** | No test looks at which stream each source gets. Identical streams are still valid input; it would show only as identical quotes from every source |
+
+**Open point:** in the repeated runs, `aggregator-before-feeds` failed once in 2 of 10 runs and `seed-not-per-source` in 1 of 9. The script printed only "caught", not which test failed, and neither result has been reproduced since: 0 in 4 further runs of each, 0 in 20 rounds of both full suites and 15 rounds of the M8 suites on unchanged code. Some test may fail intermittently under load. It is recorded here and not explained away.
+
 ---
 
 ## 7. Clean shutdown sequence
@@ -1181,8 +1348,10 @@ sequenceDiagram
 mda_aggregator --sources SRC_A,SRC_B,SRC_C --instruments EURUSD,GBPUSD,USDJPY
                [--invalid-ratio 0.01] [--seed 42] [--rate 0]
                --listen 9000 [--ingest-capacity 65536] [--publish-capacity 16384]
+               [--max-lines 0] [--help]
 ```
 Changed in review (DD-22): `mda_feed_sim` and the `--source ID=host:port` options are removed. Source *i* in `--sources` gets the seed `seed + i`. The publisher keeps `--listen` (DD-23: TCP on 127.0.0.1). `--rate` is lines per second per source, 0 = unpaced (DD-23 Q7).
+Added in M8 (DD-24): `--listen` is optional (default 9000) and accepts 0 (any free port); `--max-lines` per source, 0 = no limit (for tests); `--help`. Options are `--name value`, each at most once (Q4). Exit codes: 0 after a clean shutdown or `--help`, 2 for a bad command line, 1 for a start-up failure (Q6). The parser is `parse_args` in `core` (§6.6).
 
 ---
 
