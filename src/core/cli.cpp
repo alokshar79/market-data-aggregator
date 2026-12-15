@@ -1,0 +1,158 @@
+#include "mda/core/cli.hpp"
+
+#include "mda/core/parser.hpp"
+#include "mda/core/validation.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <set>
+#include <system_error>
+#include <utility>
+
+namespace mda {
+namespace {
+
+/// Parses the whole text as an unsigned integer (no sign, no spaces, no trailing characters).
+template <typename T> std::optional<T> parse_unsigned(std::string_view text) noexcept {
+  T value{};
+  const char* const end = text.data() + text.size();
+  // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage): from_chars takes an end pointer.
+  const auto [ptr, ec] = std::from_chars(text.data(), end, value);
+  if (text.empty() || ec != std::errc{} || ptr != end) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+/// Stores the parsed number in `out`, or returns the error message.
+template <typename T> std::string set_unsigned(std::string_view value, T& out, const char* what) {
+  const std::optional<T> v = parse_unsigned<T>(value);
+  if (!v) {
+    return std::string("not ") + what + ": " + std::string(value);
+  }
+  out = *v;
+  return {};
+}
+
+/// A comma-separated list of V-2 ids with no empty or duplicate items. Sets `error` on failure.
+std::vector<std::string> parse_ids(std::string_view text, std::string& error) {
+  std::vector<std::string> ids;
+  std::set<std::string_view> seen;
+  std::size_t start = 0;
+  for (;;) {
+    const std::size_t comma = text.find(',', start);
+    const std::string_view id = text.substr(
+        start, comma == std::string_view::npos ? std::string_view::npos : comma - start);
+    if (!is_valid_id(id)) {
+      error = "not a valid id: '" + std::string(id) + "'";
+      return {};
+    }
+    if (!seen.insert(id).second) {
+      error = "duplicate id: " + std::string(id);
+      return {};
+    }
+    ids.emplace_back(id);
+    if (comma == std::string_view::npos) {
+      return ids;
+    }
+    start = comma + 1;
+  }
+}
+
+/// Applies one option's value to `config`. Returns an empty string or the error message.
+std::string apply_option(std::string_view name, std::string_view value, AppConfig& config) {
+  std::string error;
+  if (name == "--sources") {
+    config.sources = parse_ids(value, error);
+  } else if (name == "--instruments") {
+    config.instruments = parse_ids(value, error);
+  } else if (name == "--invalid-ratio") {
+    const std::optional<double> r = detail::parse_double(value);
+    if (!r || std::isnan(*r) || *r < 0.0 || *r > 1.0) { // from_chars accepts "nan".
+      error = "not a ratio in [0, 1]: " + std::string(value);
+    } else {
+      config.invalid_ratio = *r;
+    }
+  } else if (name == "--seed") {
+    error = set_unsigned(value, config.seed, "a number");
+  } else if (name == "--rate") {
+    error = set_unsigned(value, config.rate, "a rate");
+  } else if (name == "--listen") {
+    error = set_unsigned(value, config.port, "a port (0-65535)");
+  } else if (name == "--ingest-capacity") {
+    const auto v = parse_unsigned<std::size_t>(value);
+    if (!v || *v == 0) {
+      error = "not a capacity >= 1: " + std::string(value);
+    } else {
+      config.ingest_capacity = *v;
+    }
+  } else if (name == "--publish-capacity") {
+    const auto v = parse_unsigned<std::size_t>(value);
+    if (!v || *v == 0 || (*v & (*v - 1)) != 0) {
+      error = "not a power of two: " + std::string(value);
+    } else {
+      config.publish_capacity = *v;
+    }
+  } else if (name == "--max-lines") {
+    error = set_unsigned(value, config.max_lines, "a number");
+  } else {
+    return "unknown option";
+  }
+  return error;
+}
+
+CliResult failure(std::string_view option, std::string_view message) {
+  CliResult r;
+  r.error = std::string(option) + ": " + std::string(message);
+  return r;
+}
+
+} // namespace
+
+CliResult parse_args(const std::vector<std::string_view>& args) {
+  if (std::find(args.begin(), args.end(), "--help") != args.end()) {
+    CliResult r;
+    r.help = true;
+    return r;
+  }
+  AppConfig config;
+  std::set<std::string_view> given;
+  for (std::size_t i = 0; i < args.size(); i += 2) {
+    const std::string_view name = args[i];
+    if (name.substr(0, 2) != "--") {
+      return failure(name, "unexpected argument");
+    }
+    if (i + 1 == args.size()) {
+      return failure(name, "missing value");
+    }
+    if (!given.insert(name).second) {
+      return failure(name, "given more than once");
+    }
+    if (const std::string error = apply_option(name, args[i + 1], config); !error.empty()) {
+      return failure(name, error);
+    }
+  }
+  if (config.sources.empty()) {
+    return failure("--sources", "required");
+  }
+  if (config.instruments.empty()) {
+    return failure("--instruments", "required");
+  }
+  CliResult r;
+  r.config = std::move(config);
+  return r;
+}
+
+std::string usage() {
+  return "usage: mda_aggregator --sources ID[,ID...] --instruments ID[,ID...]\n"
+         "                      [--invalid-ratio 0.01] [--seed 42] [--rate 0]\n"
+         "                      [--listen 9000] [--ingest-capacity 65536]\n"
+         "                      [--publish-capacity 16384] [--max-lines 0]\n"
+         "  --rate       lines per second per source (0 = as fast as possible)\n"
+         "  --listen     TCP port on 127.0.0.1 (0 = any free port)\n"
+         "  --max-lines  lines per source, then that source stops (0 = no limit)\n"
+         "SIGINT or SIGTERM shuts down cleanly and prints the final stats.\n";
+}
+
+} // namespace mda

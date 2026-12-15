@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace mda {
 
@@ -53,5 +54,10 @@ struct Stats {
     Counter received;     ///< Updates popped from the publish ring.
   } publication;
 };
+
+/// The FR-13 printout: one `name value` line per counter, in pipeline order (DD-24 Q7), e.g.
+/// `accepted 1234`, `rejected.ids 3`, `slow_clients 0`. Pure: the caller prints it. The values
+/// are final only once every thread that writes them has been joined.
+std::string format_stats(const Stats& stats);
 
 } // namespace mda

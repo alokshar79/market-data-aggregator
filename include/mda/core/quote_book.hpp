@@ -45,12 +45,21 @@ public:
   std::uint64_t seq() const noexcept { return seq_; }
   std::size_t source_count() const noexcept { return quotes_.size(); }
 
+  /// The image last emitted (the update the last BestChanged result carried), or std::nullopt
+  /// if nothing has been emitted yet. Used to compare what a subscriber saw with the final view
+  /// (requirements §6.6, DD-24 Q3).
+  std::optional<BestQuoteUpdate> current() const;
+
 private:
+  BestQuoteUpdate make_update() const;
+
   std::string instrument_;
   std::vector<Quote> quotes_; ///< One per source, in first-seen order. Never shrinks.
   std::size_t best_bid_ = 0;  ///< Index into quotes_; meaningful once quotes_ is not empty.
   std::size_t best_offer_ = 0;
   std::uint64_t seq_ = 0;
+  std::int64_t last_ts_ns_ = 0; ///< Of the quote that triggered the last update (DD-15).
+  std::int64_t last_recv_ns_ = 0;
 };
 
 /// All quote books, keyed by instrument. A book is created by the first quote for its instrument

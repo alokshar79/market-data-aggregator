@@ -65,17 +65,34 @@ ApplyResult QuoteBook::apply(Quote quote) {
     return {ApplyStatus::BestUnchanged, std::nullopt};
   }
 
+  ++seq_;
+  last_ts_ns_ = ts_ns;
+  last_recv_ns_ = recv_ns;
+  BestQuoteUpdate update = make_update();
+  return {ApplyStatus::BestChanged, std::move(update)};
+}
+
+std::optional<BestQuoteUpdate> QuoteBook::current() const {
+  if (seq_ == 0) {
+    return std::nullopt;
+  }
+  return make_update();
+}
+
+BestQuoteUpdate QuoteBook::make_update() const {
+  const Quote& bid = quotes_[best_bid_];
+  const Quote& offer = quotes_[best_offer_];
   BestQuoteUpdate update;
-  update.seq = ++seq_;
+  update.seq = seq_;
   update.instrument = instrument_;
   update.bid = bid.bid;
   update.bid_src = bid.source;
   update.offer = offer.offer;
   update.offer_src = offer.source;
   update.crossed = bid.bid > offer.offer;
-  update.ts_ns = ts_ns;
-  update.recv_ns = recv_ns;
-  return {ApplyStatus::BestChanged, std::move(update)};
+  update.ts_ns = last_ts_ns_;
+  update.recv_ns = last_recv_ns_;
+  return update;
 }
 
 ApplyResult QuoteBooks::apply(Quote quote) {
