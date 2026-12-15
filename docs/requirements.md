@@ -626,11 +626,11 @@ next(ts_ns):
   if uniform() < invalid_ratio: return invalid_[pick(8)]        # one of the fixed invalid lines
   k     = pick(instruments.size())
   base  = base_price(k)
-  bid   = base + base × 0.001 × u          # u uniform in [-1, 1): base ± 0.1%
-  offer = bid + base × 0.0001              # a fixed spread
+  bid   = base + base × 0.0001 × u         # u uniform in [-1, 1): base ± 0.01%   (was 0.001, DD-29)
+  offer = bid + base × 0.0003              # a fixed spread, over twice the offset (was 0.0001, DD-29)
   return "<source>,<instrument k>,<bid>,<offer>,<ts_ns>", None
 ```
-- **Prices (changed in review, DD-22):** the base price plus or minus a random offset of up to 0.1%, with a fixed spread. There is no state between lines, and every source quotes near the same base, so the aggregated book is realistic and is sometimes crossed across sources (which exercises the flag). ~~A random walk with mean reversion per instrument.~~ Prices are written with `std::to_chars` (fixed, 6 decimals), which is locale-independent like the parser.
+- **Prices (changed in review, DD-22; changed again in review, DD-29):** the base price plus or minus a random offset of ~~up to 0.1%, with a fixed spread~~ up to 0.01%, with a fixed spread of 0.03%. There is no state between lines, and every source quotes near the same base. ~~so the aggregated book is realistic and is sometimes crossed across sources (which exercises the flag).~~ The spread is more than twice the offset, so one source's bid is never above another's offer and the aggregated book is never crossed; the flag is tested by the unit tests that build crossed books. ~~A random walk with mean reversion per instrument.~~ Prices are written with `std::to_chars` (fixed, 6 decimals), which is locale-independent like the parser.
 - **Invalid lines (changed in review, DD-22):** a fixed array of eight lines, one chosen at random. `{src}` is replaced by the generator's source id when it is constructed, so each line breaks exactly the rule it is tagged with (V-2 is checked before V-3, and V-3 before V-4):
 
   | Line | Rule |
@@ -790,7 +790,7 @@ All recommendations were accepted (#63). Q3 was changed afterwards, when the gen
 - `SameSeedSameLines` (2 000 lines, same timestamps), `DifferentSeedsDifferentStreams`.
 - `EveryLineMatchesItsTag`: 100 000 lines at ratio 0.2; each line through `parse_quote_line` and `validate` gives exactly its tag.
 - `EveryInvalidLineOccurs`: at ratio 1, all eight lines and all six rules appear, and no line is valid.
-- `ValidPricesAreBasePlusOrMinusOffset`: 100 000 lines, each uncrossed and within 0.1% of its base price.
+- `ValidPricesAreBasePlusOrMinusOffset`: 100 000 lines, each uncrossed and within ~~0.1%~~ 0.01% of its base price (DD-29). `SourcesNeverCrossEachOther` (DD-29): three sources × 100 000 lines; per instrument, the highest bid is below the lowest offer. `DifferentSeedsDifferentStreams` allows up to 5 equal lines in 200, since the narrower offset leaves about 200 bids per instrument on the 6-decimal grid.
 - `InvalidRatioTest` (table: 0, 0.01, 0.1, 0.5, 1; 100 000 lines): the invalid fraction is within ±0.005, over 5 standard deviations at 0.1, so the check finds bias and cannot fail by chance.
 - `QuoteGeneratorConstructorTest` (table): no instruments; ratio below 0, above 1, NaN; bad or empty source id; bad instrument id; the reserved `SPOOF` source id. `NonPositiveTimestampThrows`.
 

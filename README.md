@@ -57,40 +57,40 @@ nc localhost 9000      # then type: SUBSCRIBE GBPUSD   (streams until you discon
 Output from a real run (`--rate 2`; lines starting with `>` are what was typed):
 ```
 > SNAPSHOT EURUSD
-BBO,6,EURUSD,1.000571,SRC_C,0.999533,SRC_B,1,1797362500426717133
+BBO,11,EURUSD,1.00005,SRC_A,1.00021,SRC_C,0,1797372593318188965
 > SNAPSHOT USDJPY
 ERR unknown USDJPY
 > HELLO
 ERR bad command
 > SUBSCRIBE GBPUSD
 OK SUBSCRIBE GBPUSD
-BBO,9,GBPUSD,1.25077,SRC_B,1.249057,SRC_C,1,1797362502427314065
-BBO,10,GBPUSD,1.25077,SRC_B,1.249181,SRC_A,1,1797362503427731583
-BBO,11,GBPUSD,1.250925,SRC_C,1.249181,SRC_A,1,1797362503927861352
+BBO,10,GBPUSD,1.250077,SRC_B,1.250281,SRC_A,0,1797372594818874900
+BBO,11,GBPUSD,1.250093,SRC_C,1.250281,SRC_A,0,1797372595319121561
+BBO,12,GBPUSD,1.25012,SRC_B,1.250281,SRC_A,0,1797372595819283981
 ```
-A `BBO` line is `seq,instrument,bid,bid_src,offer,offer_src,crossed,ts_ns` ([requirements §5.2](docs/requirements.md#52-publisher-protocol-client--publisher)). The first line after `OK` is the current image. `seq` counts per instrument; a gap means updates were conflated. `crossed=1` means the best bid from one source is above the best offer from another: valid, and flagged rather than hidden. The simulated sources produce it often ([design §11](docs/design.md#11-limitations-and-known-gaps)).
+A `BBO` line is `seq,instrument,bid,bid_src,offer,offer_src,crossed,ts_ns` ([requirements §5.2](docs/requirements.md#52-publisher-protocol-client--publisher)). The first line after `OK` is the current image. `seq` counts per instrument; a gap means updates were conflated. `crossed=1` means the best bid from one source is above the best offer from another: valid, and flagged rather than hidden. The simulated sources never produce it: their spread is wider than the gap between any two sources' bids (DD-29), so the flag is exercised by the unit tests.
 
 Ctrl-C (SIGINT) or SIGTERM shuts down cleanly and prints the final counters on stdout:
 ```
-accepted 45
+accepted 42
 rejected.format 0
 ...
-processed 45
+processed 42
 out_of_order 0
-emitted 39
-published 39
+emitted 35
+published 35
 conflated 0
-clients 2
+clients 4
 slow_clients 0
-received 39
+received 35
 ```
 
 ### The book log
 
 `--book-log book.log` writes one line after every applied quote: every source's bid/ask for the instrument, the resulting best, and whether the quote `changed` the best, left it `unchanged` or was `out_of_order` (FR-17). From the same run:
 ```
-seq=2 EURUSD changed by SRC_C | SRC_B 0.999063/0.999163 | SRC_C 0.999078/0.999178 | best bid 0.999078 SRC_C, best ask 0.999163 SRC_B
-seq=3 GBPUSD changed by SRC_B | SRC_A 1.248985/1.24911 | SRC_B 1.25035/1.250475 | best bid 1.25035 SRC_B, best ask 1.24911 SRC_A, crossed
+seq=2 EURUSD changed by SRC_B | SRC_C 0.999908/1.000208 | SRC_B 0.999906/1.000206 | best bid 0.999908 SRC_C, best ask 1.000206 SRC_B
+seq=3 EURUSD changed by SRC_C | SRC_C 0.999912/1.000212 | SRC_B 0.999906/1.000206 | best bid 0.999912 SRC_C, best ask 1.000206 SRC_B
 ```
 It is written by the aggregator thread, so it slows the pipeline: use it with `--rate`.
 
@@ -148,4 +148,4 @@ All targets compile with `-Wall -Wextra -Wpedantic -Werror`.
 
 **Time:** about 8–10 h was the brief's estimate; the time actually taken, per milestone, is in [docs/time-log.md](docs/time-log.md) (no scope was cut to fit the budget, DD-19).
 
-**Final submission commit:** the commit tagged `submission-final`.
+**Final submission commit:** the commit tagged `submission-final-2` (crossed demo books fixed after submission, DD-29). `submission-final` marks the first submission.
