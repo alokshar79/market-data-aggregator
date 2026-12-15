@@ -25,7 +25,8 @@ std::int64_t steady_ns() {
 
 FeedHandler::FeedHandler(FeedConfig config, BoundedMpscQueue<Quote>& out, Stats& stats)
     : config_(std::move(config))
-    , generator_(config_.source_id, config_.instruments, config_.invalid_ratio, config_.seed)
+    , generator_(config_.source_id, config_.instruments, config_.invalid_ratio, config_.seed,
+                 config_.crossed_pct, config_.cross_above)
     , out_(out)
     , stats_(stats) {}
 

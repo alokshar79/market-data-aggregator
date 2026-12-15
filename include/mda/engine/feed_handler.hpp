@@ -20,6 +20,8 @@ struct FeedConfig {
   std::string source_id;                ///< Every line must carry this id (V-3).
   std::vector<std::string> instruments; ///< The instruments this source quotes.
   double invalid_ratio = 0.0;           ///< Share of invalid lines, in [0, 1].
+  std::uint32_t crossed_pct = 0;        ///< % of valid lines quoted away from the market (DD-30).
+  bool cross_above = true;              ///< Away above or below; sources alternate (DD-30).
   std::uint64_t seed = 42;              ///< The application gives source i the seed `seed + i`.
   std::uint64_t max_lines = 0;          ///< Finish after this many lines; 0 = until stopped (Q4).
   /// Lines per second: the thread sleeps 1 s / rate after each line, so the real rate is a

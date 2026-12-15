@@ -14,6 +14,7 @@ struct AppConfig {
   std::vector<std::string> sources;     ///< --sources A,B,C (required)
   std::vector<std::string> instruments; ///< --instruments X,Y (required)
   double invalid_ratio = 0.01;          ///< --invalid-ratio, in [0, 1]
+  std::uint32_t crossed_pct = 0;        ///< --crossed-pct, in [0, 100] (DD-30)
   std::uint64_t seed = 42;              ///< --seed; source i gets seed + i
   std::uint32_t rate = 0;               ///< --rate: lines per second per source, 0 = unpaced
   std::uint16_t port = 9000;            ///< --listen; 0 = any free port (DD-24 Q2)

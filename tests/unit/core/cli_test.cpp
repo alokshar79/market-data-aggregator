@@ -48,15 +48,17 @@ AppConfig default_config() {
 
 ::testing::AssertionResult same(const AppConfig& got, const AppConfig& want) {
   if (got.sources != want.sources || got.instruments != want.instruments ||
-      got.invalid_ratio != want.invalid_ratio || got.seed != want.seed || got.rate != want.rate ||
-      got.port != want.port || got.ingest_capacity != want.ingest_capacity ||
+      got.invalid_ratio != want.invalid_ratio || got.crossed_pct != want.crossed_pct ||
+      got.seed != want.seed || got.rate != want.rate || got.port != want.port ||
+      got.ingest_capacity != want.ingest_capacity ||
       got.publish_capacity != want.publish_capacity || got.max_lines != want.max_lines ||
       got.book_log != want.book_log) {
     return ::testing::AssertionFailure()
-           << "got ratio=" << got.invalid_ratio << " seed=" << got.seed << " rate=" << got.rate
-           << " port=" << got.port << " ingest=" << got.ingest_capacity
-           << " publish=" << got.publish_capacity << " max_lines=" << got.max_lines
-           << " sources=" << got.sources.size() << " instruments=" << got.instruments.size();
+           << "got ratio=" << got.invalid_ratio << " crossed_pct=" << got.crossed_pct
+           << " seed=" << got.seed << " rate=" << got.rate << " port=" << got.port
+           << " ingest=" << got.ingest_capacity << " publish=" << got.publish_capacity
+           << " max_lines=" << got.max_lines << " sources=" << got.sources.size()
+           << " instruments=" << got.instruments.size();
   }
   return ::testing::AssertionSuccess();
 }
@@ -97,6 +99,12 @@ const std::vector<AcceptCase> kAccepted = {
      [](AppConfig& c) { c.invalid_ratio = 0.0; }},
     {"InvalidRatioOne", with_required({"--invalid-ratio", "1"}),
      [](AppConfig& c) { c.invalid_ratio = 1.0; }},
+    {"CrossedPctZero", with_required({"--crossed-pct", "0"}),
+     [](AppConfig& c) { c.crossed_pct = 0; }},
+    {"CrossedPct", with_required({"--crossed-pct", "37"}),
+     [](AppConfig& c) { c.crossed_pct = 37; }},
+    {"CrossedPctHundred", with_required({"--crossed-pct", "100"}),
+     [](AppConfig& c) { c.crossed_pct = 100; }},
     {"Seed", with_required({"--seed", "18446744073709551615"}),
      [](AppConfig& c) { c.seed = 18446744073709551615ULL; }},
     {"Rate", with_required({"--rate", "500"}), [](AppConfig& c) { c.rate = 500; }},
@@ -188,6 +196,11 @@ const std::vector<RejectCase> kRejected = {
     {"RatioAboveOne", with_required({"--invalid-ratio", "1.0001"}), "--invalid-ratio"},
     {"RatioNan", with_required({"--invalid-ratio", "nan"}), "--invalid-ratio"},
     {"RatioNotNumber", with_required({"--invalid-ratio", "half"}), "--invalid-ratio"},
+    {"CrossedPctAboveHundred", with_required({"--crossed-pct", "101"}), "--crossed-pct"},
+    {"CrossedPctNegative", with_required({"--crossed-pct", "-1"}), "--crossed-pct"},
+    {"CrossedPctFraction", with_required({"--crossed-pct", "1.5"}), "--crossed-pct"},
+    {"CrossedPctNotNumber", with_required({"--crossed-pct", "abc"}), "--crossed-pct"},
+    {"CrossedPctEmpty", with_required({"--crossed-pct", ""}), "--crossed-pct"},
     {"SeedNotNumber", with_required({"--seed", "abc"}), "--seed"},
     {"SeedNegative", with_required({"--seed", "-1"}), "--seed"},
     {"SeedTooBig", with_required({"--seed", "18446744073709551616"}), "--seed"},

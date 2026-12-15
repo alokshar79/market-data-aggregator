@@ -36,6 +36,11 @@ constexpr std::string_view kSourcePlaceholder = "{src}";
 // source's offer: the simulated books are not crossed across sources (DD-29).
 constexpr double kMaxOffset = 0.0001; ///< Valid prices: base ± 0.01%.
 constexpr double kSpread = 0.0003;    ///< Offer = bid + 0.03% of the base.
+/// A crossing quote's centre is this far from the base (DD-30). Above: its bid is at least
+/// base × 1.0005, over every normal offer (at most base × 1.0004). Below: its offer is at most
+/// base × 0.9995, under every normal bid (at least base × 0.9999), so one of each also cross.
+constexpr double kCrossShift = 0.0006;
+constexpr std::uint32_t kMaxPct = 100;
 constexpr int kPriceDecimals = 6;
 
 void append_price(std::string& out, double value) {
@@ -62,16 +67,22 @@ bool valid_id(const std::string& id) {
 } // namespace
 
 QuoteGenerator::QuoteGenerator(std::string source, std::vector<std::string> instruments,
-                               double invalid_ratio, std::uint64_t seed)
+                               double invalid_ratio, std::uint64_t seed, std::uint32_t crossed_pct,
+                               bool cross_above)
     : source_(std::move(source))
     , instruments_(std::move(instruments))
     , invalid_ratio_(invalid_ratio)
+    , crossed_pct_(crossed_pct)
+    , cross_above_(cross_above)
     , engine_(seed) {
   if (instruments_.empty()) {
     throw std::invalid_argument("QuoteGenerator: no instruments");
   }
   if (std::isnan(invalid_ratio_) || invalid_ratio_ < 0.0 || invalid_ratio_ > 1.0) {
     throw std::invalid_argument("QuoteGenerator: invalid_ratio must be in [0, 1]");
+  }
+  if (crossed_pct_ > kMaxPct) {
+    throw std::invalid_argument("QuoteGenerator: crossed_pct must be in [0, 100]");
   }
   if (!valid_id(source_) || source_ == kSpoofSource) {
     throw std::invalid_argument("QuoteGenerator: bad source id '" + source_ + "'");
@@ -114,7 +125,11 @@ GeneratedLine QuoteGenerator::next(std::int64_t ts_ns) {
   }
   const std::size_t k = pick(instruments_.size());
   const double base = base_price(k);
-  const double bid = base + (base * kMaxOffset * ((2.0 * uniform()) - 1.0)); // base ± 0.01%
+  double centre = base;
+  if (crossed_pct_ > 0 && uniform() * 100.0 < static_cast<double>(crossed_pct_)) {
+    centre = cross_above_ ? base * (1.0 + kCrossShift) : base * (1.0 - kCrossShift - kSpread);
+  }
+  const double bid = centre + (base * kMaxOffset * ((2.0 * uniform()) - 1.0)); // ± 0.01%
   const double offer = bid + (base * kSpread);
 
   std::string line = source_;

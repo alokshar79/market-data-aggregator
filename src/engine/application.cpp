@@ -24,7 +24,9 @@ Application::Application(const AppConfig& config)
     feed.source_id = config.sources[i];
     feed.instruments = config.instruments;
     feed.invalid_ratio = config.invalid_ratio;
-    feed.seed = config.seed + i; // §10: source i gets seed + i.
+    feed.crossed_pct = config.crossed_pct;
+    feed.cross_above = i % 2 == 0; // DD-30: alternate, so crossing sources also cross each other.
+    feed.seed = config.seed + i;   // §10: source i gets seed + i.
     feed.max_lines = config.max_lines;
     feed.lines_per_second = config.rate;
     feeds_.push_back(std::make_unique<FeedHandler>(std::move(feed), ingest_, stats_));

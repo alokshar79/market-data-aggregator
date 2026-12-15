@@ -69,6 +69,17 @@ std::string set_ratio(std::string_view value, double& out) {
   return {};
 }
 
+/// A whole percentage in [0, 100] (DD-30).
+std::string set_pct(std::string_view value, std::uint32_t& out) {
+  constexpr std::uint32_t kMaxPct = 100;
+  const auto v = parse_unsigned<std::uint32_t>(value);
+  if (!v || *v > kMaxPct) {
+    return "not a percentage 0-100: " + std::string(value);
+  }
+  out = *v;
+  return {};
+}
+
 /// A capacity >= 1; with `power_of_two`, also a power of two (the publish ring).
 std::string set_capacity(std::string_view value, std::size_t& out, bool power_of_two) {
   const auto v = parse_unsigned<std::size_t>(value);
@@ -99,6 +110,8 @@ std::string apply_option(std::string_view name, std::string_view value, AppConfi
     config.instruments = parse_ids(value, error);
   } else if (name == "--invalid-ratio") {
     error = set_ratio(value, config.invalid_ratio);
+  } else if (name == "--crossed-pct") {
+    error = set_pct(value, config.crossed_pct);
   } else if (name == "--seed") {
     error = set_unsigned(value, config.seed, "a number");
   } else if (name == "--rate") {
@@ -163,15 +176,17 @@ CliResult parse_args(const std::vector<std::string_view>& args) {
 
 std::string usage() {
   return "usage: mda_aggregator --sources ID[,ID...] --instruments ID[,ID...]\n"
-         "                      [--invalid-ratio 0.01] [--seed 42] [--rate 0]\n"
-         "                      [--listen 9000] [--ingest-capacity 65536]\n"
+         "                      [--invalid-ratio 0.01] [--crossed-pct 0] [--seed 42]\n"
+         "                      [--rate 0] [--listen 9000] [--ingest-capacity 65536]\n"
          "                      [--publish-capacity 16384] [--max-lines 0]\n"
          "                      [--book-log PATH]\n"
-         "  --rate       lines per second per source (0 = as fast as possible)\n"
-         "  --listen     TCP port on 127.0.0.1 (0 = any free port)\n"
-         "  --max-lines  lines per source, then that source stops (0 = no limit)\n"
-         "  --book-log   write every source's bid/ask and the best after each quote to PATH\n"
-         "               (debug: slows the aggregator, use it with --rate)\n"
+         "  --crossed-pct  chance in % (0-100) that a valid line quotes away from the market:\n"
+         "                 the book is crossed while it is that source's latest quote\n"
+         "  --rate         lines per second per source (0 = as fast as possible)\n"
+         "  --listen       TCP port on 127.0.0.1 (0 = any free port)\n"
+         "  --max-lines    lines per source, then that source stops (0 = no limit)\n"
+         "  --book-log     write every source's bid/ask and the best after each quote to PATH\n"
+         "                 (debug: slows the aggregator, use it with --rate)\n"
          "SIGINT or SIGTERM shuts down cleanly and prints the final stats.\n";
 }
 

@@ -374,6 +374,47 @@ TEST(BookLog, EveryLineHasTheCorrectBest) {
   EXPECT_TRUE(book_log_is_correct(config.book_log, app));
 }
 
+/// Lines of the book log that show a crossed book.
+std::size_t crossed_lines(const std::string& path) {
+  std::ifstream in(path);
+  std::size_t n = 0;
+  for (std::string line; std::getline(in, line);) {
+    n += line.find(", crossed") != std::string::npos ? 1 : 0;
+  }
+  return n;
+}
+
+/// One run with `--crossed-pct pct`: the book log is correct, and has crossed lines exactly when
+/// pct > 0.
+::testing::AssertionResult crossed_pct_run(std::uint32_t pct) {
+  AppConfig config = base_config();
+  config.max_lines = 300;
+  config.crossed_pct = pct;
+  config.book_log = ::testing::TempDir() + "mda_book_log_crossed_test.log";
+  Application app(config);
+  app.start();
+  if (!test::spin_until_for([&] { return app.feeds_done(); }, std::chrono::seconds(60))) {
+    return ::testing::AssertionFailure() << "feeds did not finish";
+  }
+  app.stop();
+  if (const ::testing::AssertionResult r = book_log_is_correct(config.book_log, app); !r) {
+    return r;
+  }
+  const std::size_t crossed = crossed_lines(config.book_log);
+  if ((pct == 0) != (crossed == 0)) {
+    return ::testing::AssertionFailure() << crossed << " crossed lines at " << pct << "%";
+  }
+  return ::testing::AssertionSuccess();
+}
+
+/// --crossed-pct 0 gives no crossed book; 30 and 100 give some, each with a correct best. At
+/// 100 only the alternating directions cross (DD-30).
+TEST(BookLog, CrossedPctControlsCrossedBooks) {
+  EXPECT_TRUE(crossed_pct_run(0));
+  EXPECT_TRUE(crossed_pct_run(30));
+  EXPECT_TRUE(crossed_pct_run(100));
+}
+
 TEST(BookLog, UnwritablePathThrows) {
   AppConfig config = base_config();
   config.book_log = "/nonexistent-dir/book.log";

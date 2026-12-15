@@ -144,6 +144,45 @@ TEST(QuoteGeneratorTest, SourcesNeverCrossEachOther) {
   }
 }
 
+/// A crossing line is still valid on its own (DD-30): every line matches its tag.
+TEST(QuoteGeneratorTest, CrossingLinesMatchTheirTags) {
+  for (const bool above : {true, false}) {
+    QuoteGenerator gen("SRC_A", kInstruments, 0.2, 7, 50, above);
+    std::size_t mismatches = 0;
+    for (const GeneratedLine& line : generate(gen, 20'000)) {
+      mismatches += judge(line.text, "SRC_A") == line.expected ? 0 : 1;
+    }
+    EXPECT_EQ(mismatches, 0U) << (above ? "above" : "below");
+  }
+}
+
+/// The lowest crossing bid above the market is over the highest crossing offer below it, and
+/// both are on the far side of every normal quote (DD-30).
+TEST(QuoteGeneratorTest, CrossingQuotesCrossEveryOtherKind) {
+  QuoteGenerator normal("SRC_A", kInstruments, 0.0, 1, 0);
+  QuoteGenerator above("SRC_B", kInstruments, 0.0, 2, 100, true);
+  QuoteGenerator below("SRC_C", kInstruments, 0.0, 3, 100, false);
+  // Instruments differ between the three lines: compare prices relative to their base.
+  const auto rel = [](const Quote& q, double price) {
+    const auto idx = static_cast<std::size_t>(
+        std::find(kInstruments.begin(), kInstruments.end(), q.instrument) - kInstruments.begin());
+    return price / QuoteGenerator::base_price(idx);
+  };
+  for (std::size_t i = 0; i < 100'000; ++i) {
+    const std::int64_t ts = kBaseTs + static_cast<std::int64_t>(i);
+    const Quote n = parse_quote_line(normal.next(ts).text).value_or(Quote{});
+    const Quote a = parse_quote_line(above.next(ts).text).value_or(Quote{});
+    const Quote b = parse_quote_line(below.next(ts).text).value_or(Quote{});
+    ASSERT_GT(rel(a, a.bid), rel(n, n.offer)) << i;
+    ASSERT_LT(rel(b, b.offer), rel(n, n.bid)) << i;
+    ASSERT_GT(rel(a, a.bid), rel(b, b.offer)) << i;
+  }
+}
+
+TEST(QuoteGeneratorTest, CrossedPctAboveHundredThrows) {
+  EXPECT_THROW(QuoteGenerator("SRC_A", kInstruments, 0.0, 1, 101), std::invalid_argument);
+}
+
 TEST(QuoteGeneratorTest, NonPositiveTimestampThrows) {
   QuoteGenerator gen = make(0.0, 1);
   EXPECT_THROW(gen.next(0), std::invalid_argument);
@@ -178,6 +217,44 @@ INSTANTIATE_TEST_SUITE_P(Table, InvalidRatioTest,
                                            RatioRow{"TenPercent", 0.1}, RatioRow{"Half", 0.5},
                                            RatioRow{"All", 1.0}),
                          [](const ::testing::TestParamInfo<RatioRow>& info) {
+                           return std::string(info.param.name);
+                         });
+
+struct CrossedPctRow {
+  const char* name;
+  std::uint32_t pct;
+  bool above;
+};
+
+std::ostream& operator<<(std::ostream& os, const CrossedPctRow& r) {
+  return os << r.name;
+}
+
+class CrossedPctTest : public ::testing::TestWithParam<CrossedPctRow> {};
+
+/// The share of valid lines quoted away from the market is crossed_pct% (DD-30). A crossing
+/// line is more than 0.03% from the base; a normal one is within 0.01%.
+TEST_P(CrossedPctTest, WithinTolerance) {
+  constexpr std::size_t kLines = 100'000;
+  QuoteGenerator gen("SRC_A", kInstruments, 0.0, 42, GetParam().pct, GetParam().above);
+  std::size_t crossing = 0;
+  for (const GeneratedLine& line : generate(gen, kLines)) {
+    const Quote q = parse_quote_line(line.text).value_or(Quote{});
+    const auto k = static_cast<std::size_t>(
+        std::find(kInstruments.begin(), kInstruments.end(), q.instrument) - kInstruments.begin());
+    const double base = QuoteGenerator::base_price(k);
+    crossing += std::abs(q.bid - base) > 0.0003 * base ? 1 : 0;
+  }
+  EXPECT_NEAR(static_cast<double>(crossing) / kLines, GetParam().pct / 100.0, 0.005);
+}
+
+INSTANTIATE_TEST_SUITE_P(Table, CrossedPctTest,
+                         ::testing::Values(CrossedPctRow{"Zero", 0, true},
+                                           CrossedPctRow{"OnePercent", 1, true},
+                                           CrossedPctRow{"TenPercentBelow", 10, false},
+                                           CrossedPctRow{"Half", 50, true},
+                                           CrossedPctRow{"AllBelow", 100, false}),
+                         [](const ::testing::TestParamInfo<CrossedPctRow>& info) {
                            return std::string(info.param.name);
                          });
 
