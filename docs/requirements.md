@@ -1,8 +1,8 @@
 # Market Data Aggregator: Requirements and Runtime Model
 
-Status: **draft for review** · Scope: C++17, Linux (POSIX sockets), no third-party runtime dependencies (GoogleTest is used for tests only).
+Status: **implemented** (M1–M8, reviewed per milestone) · Scope: C++17, Linux (POSIX sockets), no third-party runtime dependencies (GoogleTest is used for tests only).
 
-This document says *what* the system must do and *how it runs*: threads, queues, protocols and the path of one tick. `design.md` (M6) will cover the rationale and the alternatives in more depth.
+This document says *what* the system must do and *how it runs*: threads, queues, protocols and the path of one tick. [design.md](design.md) explains *why*: the rationale, the alternatives considered, the cost and latency of a tick, and the known gaps.
 
 ---
 
@@ -1026,7 +1026,7 @@ Applied after approval (#76): §5.2 (CR, empty lines, line limit, id rule in com
 
 #### 6.5.6 Tests (`mda_tests`, loopback sockets on port 0)
 
-**How the tests avoid sleeps.** The test thread is the ring's producer, and the publisher runs its real thread on port 0. A small blocking test client (`tests/unit/engine/test_client.hpp`) connects and has `send_line`, `read_line` and `wait_closed`, all of which `poll` with a 10 s deadline that fails the test instead of hanging it. Ordering comes from the protocol, not from timing:
+**How the tests avoid sleeps.** The test thread is the ring's producer, and the publisher runs its real thread on port 0. A small blocking test client (`tests/unit/test_client.hpp`) connects and has `send_line`, `read_line` and `wait_closed`, all of which `poll` with a 10 s deadline that fails the test instead of hanging it. Ordering comes from the protocol, not from timing:
 - After `OK SUBSCRIBE X`, the subscription exists, so anything pushed after that reaches the client.
 - Before a `SNAPSHOT`, the test spins until `stats.publication.received` reaches the number of updates pushed. The publisher updates the cache before it adds to the counter, and the same thread handles the `SNAPSHOT` afterwards, so the cache is up to date.
 
@@ -1399,7 +1399,7 @@ Added in M8 (DD-24): `--listen` is optional (default 9000) and accepts 0 (any fr
 - On a price tie, the source named as best depends on arrival order across feed-handler threads (FR-6), so `bid_src`/`offer_src` can differ between runs. The prices never do.
 
 ## 13. Effect on the time budget
-Real TCP transports in both directions add about 2–2.5 hours compared with the roadmap's in-process design. Removing FR-10 and FR-12 saves a little of that, so the total is about 10 hours. To stay near budget the core comes first (M2–M4 need no sockets), and the roadmap milestones are re-sequenced to match this document.
+**Changed in review (DD-22, DD-23, DD-19):** the TCP ingest was dropped, the publisher kept only a lean TCP version, and no scope is cut to fit the budget; the time actually taken is in [time-log.md](time-log.md). The original estimate, kept for the history: ~~Real TCP transports in both directions add about 2–2.5 hours compared with the roadmap's in-process design. Removing FR-10 and FR-12 saves a little of that, so the total is about 10 hours. To stay near budget the core comes first (M2–M4 need no sockets), and the roadmap milestones are re-sequenced to match this document.~~
 
 ## 14. Review decisions (resolved open questions)
 | # | Question | Decision |

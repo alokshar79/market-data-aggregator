@@ -51,7 +51,7 @@ include/mda/ + src/
   engine/    feed_handler, aggregator, publisher, application  (threads live here)
   sim/       quote_generator                                   (synthetic feed lines; no I/O, no threads; DD-22)
 apps/        mda_aggregator.cpp                                (mda_feed_sim removed, DD-22)
-tests/       unit/ (core, queue, engine, sim), e2e/
+tests/       unit/ (core, queue, net, engine, sim), e2e/
 docs/        requirements.md, design.md, roadmap.md, time-log.md
 ```
 Dependency rule: `core`, `queue` and `sim` have no I/O and no threads (requirements NFR-6). `net` knows nothing about the domain. Only `engine` combines them.
