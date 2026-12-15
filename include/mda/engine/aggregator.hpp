@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <ostream>
 #include <thread>
 
 namespace mda {
@@ -32,6 +33,11 @@ public:
   Aggregator& operator=(const Aggregator&) = delete;
   Aggregator(Aggregator&&) = delete;
   Aggregator& operator=(Aggregator&&) = delete;
+
+  /// Writes one book-log line per applied quote to `out` from the aggregator thread (DD-25).
+  /// Debug only: it is I/O on the thread that must not block (NFR-4), so use it with a rate.
+  /// `out` must outlive the aggregator. Throws std::logic_error once the thread has started.
+  void set_book_log(std::ostream& out);
 
   /// Starts the thread. Throws std::logic_error if it was already started.
   void start();

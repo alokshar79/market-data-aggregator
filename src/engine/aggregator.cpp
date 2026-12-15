@@ -1,5 +1,7 @@
 #include "mda/engine/aggregator.hpp"
 
+#include "mda/core/book_log.hpp"
+
 #include <stdexcept>
 #include <vector>
 
@@ -10,6 +12,16 @@ Aggregator::Aggregator(BoundedMpscQueue<Quote>& in, SpscRing<BestQuoteUpdate>& o
     : in_(in)
     , out_(out)
     , core_(stats) {}
+
+void Aggregator::set_book_log(std::ostream& out) {
+  if (started_) {
+    throw std::logic_error("Aggregator::set_book_log after start");
+  }
+  core_.set_book_observer(
+      [&out](const QuoteBook& book, ApplyStatus status, std::string_view source) {
+        out << format_book(book, status, source);
+      });
+}
 
 Aggregator::~Aggregator() {
   stop();

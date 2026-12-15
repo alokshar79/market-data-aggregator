@@ -7,6 +7,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -23,6 +26,13 @@ public:
   /// `stats` must outlive the core.
   explicit AggregatorCore(Stats& stats) noexcept
       : stats_(stats) {}
+
+  /// Called after every applied quote with its instrument's book, what apply() did and the
+  /// quote's source: the book log (DD-25). Unset by default, and then it costs one test of an
+  /// empty std::function per quote.
+  using BookObserver =
+      std::function<void(const QuoteBook& book, ApplyStatus status, std::string_view source)>;
+  void set_book_observer(BookObserver observer) { observer_ = std::move(observer); }
 
   // Not copyable or movable: a copy would share `stats` and duplicate pending updates.
   AggregatorCore(const AggregatorCore&) = delete;
@@ -48,6 +58,7 @@ private:
   QuoteBooks books_;
   PendingPublishQueue pending_;
   Stats& stats_;
+  BookObserver observer_;
 };
 
 namespace detail {
@@ -74,7 +85,18 @@ template <class TryPush> void AggregatorCore::process(std::vector<Quote>& batch,
 
   pending_.flush(counted); // Rule 3(a).
   for (Quote& quote : batch) {
+    std::string source; // Kept only for the observer: apply() takes the quote.
+    std::string instrument;
+    if (observer_) {
+      source = quote.source;
+      instrument = quote.instrument;
+    }
     ApplyResult r = books_.apply(std::move(quote)); // V-7 is checked in the book.
+    if (observer_) {
+      if (const QuoteBook* book = books_.find(instrument); book != nullptr) {
+        observer_(*book, r.status, source);
+      }
+    }
     if (r.status == ApplyStatus::OutOfOrder) {
       ++out_of_order;
     } else if (r.status == ApplyStatus::BestChanged && r.update.has_value()) {

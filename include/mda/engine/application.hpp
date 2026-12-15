@@ -11,6 +11,7 @@
 #include "mda/queue/spsc_ring.hpp"
 
 #include <cstdint>
+#include <fstream>
 #include <memory>
 #include <vector>
 
@@ -26,7 +27,8 @@ class Application {
 public:
   /// Builds everything and starts no thread. Throws std::system_error if the port cannot be
   /// bound, std::invalid_argument if a generator rejects its configuration (e.g. source
-  /// "SPOOF"); both before any thread exists (FR-15).
+  /// "SPOOF"), std::runtime_error if the book log cannot be opened; all before any thread
+  /// exists (FR-15).
   explicit Application(const AppConfig& config);
   ~Application(); ///< Calls stop().
 
@@ -55,6 +57,7 @@ public:
 
 private:
   Stats stats_;
+  std::ofstream book_log_; ///< Open only with --book-log; outlives the aggregator that writes it.
   BoundedMpscQueue<Quote> ingest_;
   SpscRing<BestQuoteUpdate> publish_;
   Publisher publisher_;

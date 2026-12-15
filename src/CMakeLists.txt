@@ -1,4 +1,5 @@
 add_library(mda_core STATIC
+  core/book_log.cpp
   core/cli.cpp
   core/parser.cpp
   core/pending_publish_queue.cpp

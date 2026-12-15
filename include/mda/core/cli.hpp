@@ -20,6 +20,7 @@ struct AppConfig {
   std::size_t ingest_capacity = 65536;  ///< --ingest-capacity, >= 1
   std::size_t publish_capacity = 16384; ///< --publish-capacity, a power of two
   std::uint64_t max_lines = 0;          ///< --max-lines per source, 0 = unlimited
+  std::string book_log;                 ///< --book-log PATH; empty = no book log (DD-25)
 };
 
 /// What parse_args found: a config, a request for help, or an error message.

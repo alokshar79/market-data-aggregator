@@ -44,6 +44,8 @@ public:
   /// Sequence number of the last emitted update; 0 if nothing has been emitted yet.
   std::uint64_t seq() const noexcept { return seq_; }
   std::size_t source_count() const noexcept { return quotes_.size(); }
+  /// The latest quote per source, in first-seen order (the book log, DD-25).
+  const std::vector<Quote>& quotes() const noexcept { return quotes_; }
 
   /// The image last emitted (the update the last BestChanged result carried), or std::nullopt
   /// if nothing has been emitted yet. Used to compare what a subscriber saw with the final view

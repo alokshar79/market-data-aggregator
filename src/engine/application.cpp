@@ -1,6 +1,7 @@
 #include "mda/engine/application.hpp"
 
 #include <cstddef>
+#include <stdexcept>
 #include <utility>
 
 namespace mda {
@@ -10,6 +11,13 @@ Application::Application(const AppConfig& config)
     , publish_(config.publish_capacity)
     , publisher_(publish_, stats_, config.port)
     , aggregator_(ingest_, publish_, stats_) {
+  if (!config.book_log.empty()) {
+    book_log_.open(config.book_log, std::ios::out | std::ios::trunc);
+    if (!book_log_) {
+      throw std::runtime_error("cannot open the book log: " + config.book_log);
+    }
+    aggregator_.set_book_log(book_log_);
+  }
   feeds_.reserve(config.sources.size());
   for (std::size_t i = 0; i < config.sources.size(); ++i) {
     FeedConfig feed;
@@ -45,6 +53,7 @@ void Application::stop() {
   }
   aggregator_.stop(); // Closes ingest, applies what is left, flushes pending, closes the ring.
   publisher_.stop();  // The ring is closed: sends everything left, then closes the clients.
+  book_log_.flush();  // The aggregator has been joined: every line is written.
 }
 
 bool Application::feeds_done() const noexcept {

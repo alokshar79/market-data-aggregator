@@ -60,6 +60,36 @@ std::vector<std::string> parse_ids(std::string_view text, std::string& error) {
   }
 }
 
+std::string set_ratio(std::string_view value, double& out) {
+  const std::optional<double> r = detail::parse_double(value);
+  if (!r || std::isnan(*r) || *r < 0.0 || *r > 1.0) { // from_chars accepts "nan".
+    return "not a ratio in [0, 1]: " + std::string(value);
+  }
+  out = *r;
+  return {};
+}
+
+/// A capacity >= 1; with `power_of_two`, also a power of two (the publish ring).
+std::string set_capacity(std::string_view value, std::size_t& out, bool power_of_two) {
+  const auto v = parse_unsigned<std::size_t>(value);
+  if (!v || *v == 0) {
+    return "not a capacity >= 1: " + std::string(value);
+  }
+  if (power_of_two && (*v & (*v - 1)) != 0) {
+    return "not a power of two: " + std::string(value);
+  }
+  out = *v;
+  return {};
+}
+
+std::string set_path(std::string_view value, std::string& out) {
+  if (value.empty()) {
+    return "empty path";
+  }
+  out = std::string(value);
+  return {};
+}
+
 /// Applies one option's value to `config`. Returns an empty string or the error message.
 std::string apply_option(std::string_view name, std::string_view value, AppConfig& config) {
   std::string error;
@@ -68,12 +98,7 @@ std::string apply_option(std::string_view name, std::string_view value, AppConfi
   } else if (name == "--instruments") {
     config.instruments = parse_ids(value, error);
   } else if (name == "--invalid-ratio") {
-    const std::optional<double> r = detail::parse_double(value);
-    if (!r || std::isnan(*r) || *r < 0.0 || *r > 1.0) { // from_chars accepts "nan".
-      error = "not a ratio in [0, 1]: " + std::string(value);
-    } else {
-      config.invalid_ratio = *r;
-    }
+    error = set_ratio(value, config.invalid_ratio);
   } else if (name == "--seed") {
     error = set_unsigned(value, config.seed, "a number");
   } else if (name == "--rate") {
@@ -81,19 +106,11 @@ std::string apply_option(std::string_view name, std::string_view value, AppConfi
   } else if (name == "--listen") {
     error = set_unsigned(value, config.port, "a port (0-65535)");
   } else if (name == "--ingest-capacity") {
-    const auto v = parse_unsigned<std::size_t>(value);
-    if (!v || *v == 0) {
-      error = "not a capacity >= 1: " + std::string(value);
-    } else {
-      config.ingest_capacity = *v;
-    }
+    error = set_capacity(value, config.ingest_capacity, false);
   } else if (name == "--publish-capacity") {
-    const auto v = parse_unsigned<std::size_t>(value);
-    if (!v || *v == 0 || (*v & (*v - 1)) != 0) {
-      error = "not a power of two: " + std::string(value);
-    } else {
-      config.publish_capacity = *v;
-    }
+    error = set_capacity(value, config.publish_capacity, true);
+  } else if (name == "--book-log") {
+    error = set_path(value, config.book_log);
   } else if (name == "--max-lines") {
     error = set_unsigned(value, config.max_lines, "a number");
   } else {
@@ -149,9 +166,12 @@ std::string usage() {
          "                      [--invalid-ratio 0.01] [--seed 42] [--rate 0]\n"
          "                      [--listen 9000] [--ingest-capacity 65536]\n"
          "                      [--publish-capacity 16384] [--max-lines 0]\n"
+         "                      [--book-log PATH]\n"
          "  --rate       lines per second per source (0 = as fast as possible)\n"
          "  --listen     TCP port on 127.0.0.1 (0 = any free port)\n"
          "  --max-lines  lines per source, then that source stops (0 = no limit)\n"
+         "  --book-log   write every source's bid/ask and the best after each quote to PATH\n"
+         "               (debug: slows the aggregator, use it with --rate)\n"
          "SIGINT or SIGTERM shuts down cleanly and prints the final stats.\n";
 }
 
