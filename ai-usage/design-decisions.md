@@ -467,3 +467,30 @@ So Q1–Q6 were accepted, and **Q7 was overridden**: the rate is added in M7, no
 - Mutation results: 17 mutations, 15 caught. One is not caught (the `closed()`-after-drain race, 300 runs). One is an equivalent mutation (the `drained == 0` condition is redundant when `closed()` is read before an unbounded drain).
 
 **Reflected in:** requirements §6.5 (decided in review), §5.2, §6.4.3, §4, §10; FR-9 (127.0.0.1), FR-11 (slow-client limit), FR-13, §7 and §8 diagrams, §12 (changed in review); roadmap layout, M7 row and demo; `include/mda/core/protocol.hpp`, `src/core/protocol.cpp`, `include/mda/core/validation.hpp` (`is_valid_id`), `include/mda/net/`, `src/net/tcp.cpp`, `include/mda/engine/publisher.hpp`, `src/engine/publisher.cpp`, `include/mda/core/stats.hpp`, `FeedConfig::lines_per_second`; tests in `tests/unit/core/protocol_test.cpp`, `tests/unit/net/tcp_test.cpp`, `tests/unit/engine/publisher_test.cpp`, `tests/unit/test_client.hpp`, `FeedHandlerTest.RateSpacesLinesOut`.
+
+## DD-24: Application wiring, signals and shutdown (prompt #82)
+
+**Context:** M8 wires the M4–M7 components into the process. I asked for a short design (§6.6), all open questions in one batch with recommendations as defaults, and approval before code (#82).
+
+**The design's open questions** (word for word from requirements §6.6.3):
+
+| # | Question | Options | AI recommendation |
+|---|---|---|---|
+| Q1 | Where does the signal code live? | (a) in `main`, about 10 lines, covered by the process test; (b) an RAII `ShutdownSignals` class in `engine` that blocks in its constructor and restores the mask in its destructor | **(a).** Only one place blocks signals, and the process never needs the old mask back. |
+| Q2 | `--listen 0` | (a) allowed: the kernel picks a free port, and `main` prints the bound port in its readiness line; (b) rejected as a bad port | **(a).** The process test needs it to avoid fixed ports, and the readiness line tells it when SIGINT is safe. |
+| Q3 | How a test reads the final view | (a) `QuoteBook::current()` in `core` plus `Application::books()` after `stop()`; (b) a `SNAPSHOT` per instrument before stopping | **(a).** (b) races with the feeds still running, and after `stop()` there is no publisher to ask. |
+| Q4 | Option syntax | (a) `--name value` only, each option at most once, unknown options and stray words are errors, lists are comma-separated with no empty or duplicate items, ids must pass V-2, numbers parse fully with `from_chars`; (b) also accept `--name=value` | **(a).** One form, simplest to table-test. |
+| Q5 | Required options and defaults | (a) `--sources` and `--instruments` required; the rest default as in §10 (`--listen 9000`, `--invalid-ratio 0.01`, `--seed 42`, `--rate 0`, 65536 / 16384, `--max-lines 0`); (b) defaults for the lists too (`SRC_A,SRC_B` / `EURUSD,GBPUSD`) | **(a).** §10 writes them as required, and FR-15 names "no sources" as bad configuration. |
+| Q6 | Exit codes | (a) 0 after a clean shutdown or `--help`; 2 for a bad command line (with usage); 1 for a start-up failure (port busy, an id the generator rejects); (b) 1 for every failure | **(a).** The usual convention, and the process test can tell the two failures apart. |
+| Q7 | Stats output | (a) `format_stats` in `core` returns `name value` lines (`accepted 1234`, `rejected.ids 3`, ... `slow_clients 0`), `main` prints them to stdout; messages go to stderr; (b) one summary line | **(a).** Easy to read and to `grep` in the process test. |
+| Q8 | All feeds finish (`--max-lines`) before any signal | (a) keep running and serving clients until SIGINT/SIGTERM; (b) shut down by itself | **(a).** One way to stop. `--max-lines` exists for tests, which stop the application themselves. |
+
+**My decision (#83, word for word):** "Approve the design with all recommendations, go ahead and implement M8"
+All eight recommendations accepted.
+
+**Changes during implementation (made by the AI, flagged for review):**
+- `QuoteBook::current()` rebuilds the image from the stored quotes plus two new fields (the trigger's `ts_ns` and `recv_ns`), not by keeping a copy of the last update, which would add string copies on the hot path. `apply()` now builds its update with the same `make_update()`.
+- Three tests added after the mutation run (`SecondSignalDuringShutdownIsIgnored`, `Signals/SigintUnderLoad`, `StopBeforeFeedsFinish/TinyQueues`); the process test checks that the printed counters balance.
+- The mutation run showed that three ordering mutations are equivalent: the §7 order is defence in depth (requirements §6.6.5).
+
+**Reflected in:** requirements §6.6 (decided in review), §10; `include/mda/core/cli.hpp`, `src/core/cli.cpp`, `src/core/stats.cpp`, `QuoteBook::current()`, `include/mda/engine/application.hpp`, `src/engine/application.cpp`, `apps/mda_aggregator.cpp`; tests in `tests/unit/core/cli_test.cpp`, `tests/unit/engine/application_test.cpp`, `tests/e2e/process_test.cpp`; README.

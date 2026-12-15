@@ -611,3 +611,49 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** committed `ai-usage/transcripts/session-07.txt` (local paths and a session id replaced, no other personal data) together with prompt-log entries #78 to #80, and pushed `main`. This exchange came after the export, so only this log records it.
 **Outcome:** accepted. This is the last prompt of session 7.
+
+### #81 — 2026-12-15 — How to make AI-driven development faster; prompt for M8
+> 1. We have developed seven milestones. What is the best way for this kind of AI driven development. What could be best practice to write this kind of new app faster and be able to make sure its working as intended? I am finding it slow. Either our specing is not great and taking time to understand longer  or I am going into too much details of code.
+> 2. Give me prompt for M8.
+
+**AI response:** used the time log to show where the time goes: the AI's turns are 12–42 min per milestone, while each milestone takes 2.5–5 h, so about 85–90% of the time is spent outside the AI's turns, mostly on decisions and on reviewing design text. The costly rework came from scope decided mid-milestone (M6's TCP ingest design dropped, the generator simplified after implementation, three option rounds in M7), not from reading code. Suggested: fix scope and a "simplest version first" rule up front; approve behaviour (interfaces plus named test list) rather than code; spend deep review only on risky code (concurrency, shutdown) and rely on tests and mutation runs elsewhere; take all open questions in one batch with defaults; shorter design sections; get an end-to-end skeleton running early. Gave a starter prompt for M8 that applies these. Not committed; this entry goes in with M8's AI-usage commit.
+**Outcome:** answered.
+
+### #82 — 2026-12-15 — Start session 8 and M8 (application wiring and shutdown)
+> We're starting session 8. Read CLAUDE.md (and docs/learnings.md), then docs/roadmap.md and docs/requirements.md. Check `git log --oneline` and `git tag` to confirm M0–M7 are done. Check the last entry in ai-usage/prompt-log.md: log this prompt as the next number. Entry #81 is uncommitted: include it in the M8 docs(ai-usage) commit. Measure AI time and total time for M8 as CLAUDE.md describes (DD-19).
+>
+> Start M8 (application wiring and shutdown) as described in roadmap §3 and requirements §2.5 (FR-13 to FR-15), §4, §7 and §10. Every component exists: FeedHandler (M6), Aggregator (M5), Publisher (M7), the two queues (M4) and Stats.
+>
+> Working style for this milestone (to go faster):
+> - Simplest version first. No new machinery unless a requirement needs it.
+> - Design in docs/requirements.md as a short §6.6: interfaces, which area each class lives in, pseudocode for main and the shutdown order, and the named test list. No long correctness arguments; one line per risk.
+> - Ask ALL open questions in one batch, each with your recommendation as the default. I will accept or override them together.
+> - Wait for my approval of the design before writing code.
+>
+> Scope:
+> - CLI parsing and validation in core (pure, table-tested): --sources, --instruments, --invalid-ratio, --seed, --rate, --listen, --ingest-capacity, --publish-capacity, plus anything a test needs (e.g. max lines per source). Bad configuration fails fast with a message and a non-zero exit code (FR-15).
+> - Application in engine: owns the queues, Stats and every component; starts them downstream first; blocks SIGINT/SIGTERM before any thread starts and waits with sigwait in main; runs the §7 order (request_stop on every feed handler, join them, aggregator stop, publisher stop); prints the final stats (FR-13) and returns 0 (FR-14).
+> - apps/mda_aggregator.cpp becomes a thin main.
+>
+> Tests (named rows where it fits; no sleeps for correctness; tsan must pass; run a mutation check before declaring the tests done):
+> - CLI table: every option, defaults, every rejection.
+> - End-to-end in the test process: Application on port 0 with a fixed seed and a line limit per source; a TCP subscriber; after shutdown, the subscriber's last BBO per instrument equals the final view, received == published, every accepted quote was processed, and emitted == published + conflated.
+> - Process test: run the mda_aggregator binary, send SIGINT, expect exit code 0 and the stats printout; a bad option gives a non-zero exit code.
+> - Then show me a manual demo: the app with --rate, and two nc clients (SNAPSHOT and SUBSCRIBE).
+>
+> Review focus: I will review the signal handling and the shutdown order in depth; the CLI parser and printing I will check through the tests.
+
+**AI response:** confirmed M0–M7 are tagged and #81 is the last (uncommitted) entry. Wrote requirements §6.6 (draft, DD-24): `AppConfig`/`parse_args`/`usage` and `format_stats` in `core`, `QuoteBook::current()` for the final view, `Application` in `engine` (members in construction order so destruction also follows §7), pseudocode for `main` (mask first, readiness line, `sigwait`, stop, stats, exit codes) and for `start`/`stop`, one line per risk, eight open questions with recommendations, the named test list (CLI table, `EndToEnd` rows in the test process, a process test executable) and a planned mutation list. No code written; asked for approval of the design and Q1–Q8 together.
+**Outcome:** accepted (#83).
+
+### #83 — 2026-12-15 — Approve the M8 design and implement it
+> Approve the design with all recommendations, go ahead and implement M8
+
+**AI response:** marked §6.6 and DD-24 decided. Implemented `parse_args`/`usage` and `format_stats` in `core`, `QuoteBook::current()`, `Application` in `engine` and a thin `main` (mask first, readiness line, `sigwait`, §7 stop, stats, exit codes 0/2/1). Tests: a CLI table (16 accepting, 35 rejecting rows), a `current()` check on every M3 scenario step, `EndToEnd` rows in the test process, and a new `mda_e2e_tests` executable that signals the real binary. One test bug (a trailing `\n` in the comparison). The first mutation run was invalid: restored files kept old timestamps, so ninja kept mutants in the binaries; the AI found this, fixed the script and re-ran. 18 mutations: five survived the first valid run, three of them real gaps, each closed with a new test (second signal during shutdown, signal under load, tiny-queue stop); three ordering mutations are equivalent (the §7 order is defence in depth); the same-seed mutation is an accepted gap. Two intermittent failures in the mutation runs were not reproduced and are recorded as an open concern. 380 tests pass under debug, asan, tsan and Clang; format and tidy are clean. Ran the demo (`--rate 2`, two `nc` clients, SIGINT → exit 0). Updated §6.6.4, §6.6.5, §10, DD-24, the review log, learnings and the README. Not committed: asked for approval.
+**Outcome:** accepted (#84).
+
+### #84 — 2026-12-15 — Commit M8
+> yes commit M8
+
+**AI response:** measured M8 from the session file: AI time about 52 min (design 2.8 min, implementation 46.0 min including the background mutation and tsan runs the AI waited on, commit about 3 min up to the time-log commit), total 2 h 43 min wall clock (14:42:17 → 17:24:58 UTC). Committed M8 as six commits: the §6.6 design, the `core` changes, `Application` and `main`, the tests, learnings/README/time log, and this AI-usage record (with entry #81). Each code commit was built and tested on its own in a temporary worktree. No tag and no push.
+**Outcome:** accepted.

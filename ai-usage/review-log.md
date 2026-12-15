@@ -282,3 +282,35 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 - **A dropped client's last line may be cut short** (a partial send before the close). It is documented in §5.2 and §12.
 - **The rate's stop latency is up to `1 s / rate`**, because the sleep is not interrupted by `request_stop()`. At a demo rate of, say, 100 lines/s, that is 10 ms.
 - **No manual `nc` demo yet:** the application is wired in M8, so the publisher has only been exercised through the tests.
+
+## M8: Application wiring and shutdown
+
+**What the AI produced:**
+- The design in requirements §6.6 with eight open questions in one batch, each with a recommendation (#82). I approved it with every recommendation (#83, DD-24).
+- Code: `AppConfig`, `parse_args`, `usage` (`include/mda/core/cli.hpp`, `src/core/cli.cpp`); `format_stats` (`include/mda/core/stats.hpp`, `src/core/stats.cpp`); `QuoteBook::current()` (`quote_book.hpp/.cpp`, the update construction moved into `make_update()`); `Application` (`include/mda/engine/application.hpp`, `src/engine/application.cpp`); `main` (`apps/mda_aggregator.cpp`), now linked with `mda_engine`.
+- Tests: `tests/unit/core/cli_test.cpp` (16 accepting rows, 35 rejecting rows, `--help`, `FormatStats`); a `current()` check on every step of the M3 `QuoteBookScenario` rows; `tests/unit/engine/application_test.cpp` (`EndToEnd/{Default,TinyQueues,Paced}`, `StopBeforeFeedsFinish/{DefaultQueues,TinyQueues}`, lifecycle, busy port, `SPOOF`); a new executable `mda_e2e_tests` (`tests/e2e/process_test.cpp`: `Signals/{Sigint,Sigterm,SigintUnderLoad}`, `SecondSignalDuringShutdownIsIgnored`, `BadCommandLine/*`, help, busy port, `SPOOF`); `TestClient::eof()`. 380 tests in total.
+- README: the run section with the `nc` demo, the exit codes and the two test executables.
+
+**How it was checked:**
+- **Design first, one batch of questions** (#82–#83).
+- **Builds and tests.** debug, asan, tsan and a Clang build pass with no warnings (380 tests). On the final code, the 19 M8 application and process tests passed 30 repeats under debug, and the full suite passed 10 rounds under tsan. Before the last three tests were added, both full test executables had passed 20 rounds under debug.
+- **Mutation check.** 18 mutations (table in requirements §6.6.5). The first run had five survivors. Three of them showed real gaps, and the AI added a test for each: `SecondSignalDuringShutdownIsIgnored` (signals blocked after `start()`), `Signals/SigintUnderLoad` (stats printed before `stop()`) and `StopBeforeFeedsFinish/TinyQueues` (publisher stopped before the aggregator). Each is now caught 5 of 5 times. Three ordering mutations are equivalent: with the M4/M6 contracts no accepted quote can be lost in any order, so the §7 order is defence in depth. One (every source on the same seed) is an accepted gap.
+- **Static checks.** clang-format and clang-tidy are clean.
+- **Manual demo** (release build, `--rate 2`): one `nc` client sent `SNAPSHOT EURUSD`, `SNAPSHOT USDJPY` and `HELLO` (got a `BBO`, `ERR unknown USDJPY`, `ERR bad command`). A second sent `SUBSCRIBE GBPUSD` and got `OK`, the image and seven updates with `seq` 4 to 10. SIGINT gave exit code 0, `stopping on SIGINT` on stderr, and stats with `processed == accepted` and `received == published`.
+
+**Changes during the milestone (made by the AI itself):**
+- **A broken mutation harness, found and fixed.** The first mutation run restored each file with its old timestamp, so ninja did not rebuild it, and every mutant stayed in the binaries during the mutations after it. Unrelated tests failed and looked like catches. The AI noticed this (the capacity mutation "failed" an `Application` test), confirmed that the sources were intact, touched the restored files, and re-ran everything.
+- **One test bug:** the end-to-end comparison included `format_bbo`'s trailing `\n`, which the reader strips.
+- **clang-tidy's De Morgan suggestion was rejected:** `!(r >= 0 && r <= 1)` became an explicit `std::isnan(r) || r < 0 || r > 1`, not `r < 0 || r > 1`, which would accept NaN.
+- **A check that the printed counters balance** was added to the process test before the mutation run, because checking only the names could not catch stats printed too early.
+- The process test spawns the binary with an empty signal mask and default actions for SIGINT and SIGTERM, because a background job of a non-interactive shell starts with SIGINT ignored.
+- Test bodies moved into helpers that return `AssertionResult` (clang-tidy's complexity limit).
+
+**Changes I required:** none yet.
+
+**Open concerns:**
+- **Two unexplained intermittent failures in the mutation runs.** `aggregator-before-feeds` was "caught" in 2 of 10 runs and `seed-not-per-source` in 1 of 9. The script recorded only "caught", not which test failed, and it has not been reproduced since: 0 in 8 targeted reruns, 0 in 20 rounds of both full suites and 15 rounds of the M8 suites on unchanged code, 0 in 10 tsan rounds. Some test may fail intermittently under load.
+- **The §7 order is not enforced by any test,** because it is not needed for correctness with the current contracts (§6.6.5). Only publisher-before-aggregator is observable.
+- **Most published books are crossed across sources** (`crossed=1` on most demo lines). The generator draws each source's bid and offer independently within ±0.1% of the base price (DD-22), so one source's bid is often above another's offer. That is valid under V-5 and the crossed-book rule, but it does not look like a real market. A narrower spread per source would fix it.
+- **Shutdown takes up to `1 s / rate`** with a rate (M7 concern): at `--rate 1` about 1 s.
+- **`--listen` binds 127.0.0.1 only** (FR-9, DD-23).
