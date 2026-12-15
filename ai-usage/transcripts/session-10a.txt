@@ -1,0 +1,428 @@
+  ⎿  Referenced file <temporary task output>
+  ⎿  Referenced file docs/time-log.md
+  ⎿  Referenced file docs/roadmap.md
+  ⎿  Referenced file docs/design.md
+  ⎿  Referenced file docs/review-summary.md
+
+● The submission is pushed: the transcript is committed, the commit is tagged
+  submission-final, and main plus the m10 and submission-final tags are on the
+  remote, confirmed with git ls-remote. Your local main matches origin/main and
+  the working tree is clean.
+
+  Final submission commit: 287fae8d82a248c4f07db279a4e33d5b1b49b2b4 (tag
+  submission-final)
+  - Commit: docs(ai-usage): add session 10 transcript and prompts #115-#116
+  - The transcript and prompt-log entries #115 and #116 (this request, marked as
+    the last prompt of session 10) are in it.
+  - m10 points at 620f111.
+
+  What's left is yours: send the repository link and the commit hash above to
+  your recruitment contact, and make sure the interview panel can see the full
+  commit history.
+
+  One point for the interview: the README's "Submission status" lists a known
+  flaky test (Signals.ExitsZeroAndPrintsStats, finding A1). It can fail on a
+  heavily loaded machine because it may send the signal before any quote is
+  accepted. The binary is correct; the bug is in the test. It's documented with
+  its cause and the fix, but if the panel runs the suite on a busy machine, it
+  may show up.
+
+❯ one important change is to fix the crossed prices. How we can fix it in
+  simplest way>?
+
+∷ Compacted using a summary written while you were away · turn off with
+  "idleCompaction": false in settings.json
+
+  Searched for 2 patterns (ctrl+o to expand)
+
+● Only the demo data needs fixing. The aggregator's handling of crossed books is
+  correct and stays as it is.
+
+  Why the demo books are crossed. In quote_generator.cpp:36-37, each source
+  draws its bid independently within ±0.1% of the base price, but the spread is
+  only 0.01%. A book is crossed when one source's bid is more than one spread
+  above another source's bid. Two bids can differ by up to 0.2%, which is 20
+  times the spread, so with 3 sources almost every book ends up crossed. This is
+  already listed as a known gap in design.md:214.
+
+  Simplest fix: change two constants. If the spread is more than twice the
+  maximum offset, one source's bid can never be above another's offer:
+
+  constexpr double kMaxOffset = 0.0001; ///< Valid prices: base ± 0.01%.
+  constexpr double kSpread    = 0.0003; ///< Offer = bid + 0.03% of the base.
+
+  Two bids can then differ by at most 0.02%, which is less than the 0.03%
+  spread, so the demo never produces a crossed book. That's still realistic for
+  FX: EURUSD at 1.0 would quote about 1.0000/1.0003.
+
+  - What stays the same: the code and the requirement to publish crossed books
+    with the flag. The flag is still covered by unit tests that build crossed
+    books by hand (the QuoteBook crossed rows, FormatBbo/Crossed, and BookLog).
+  - Tests: in quote_generator_test.cpp:109, tighten the tolerance from 0.001 to
+    0.0001 so the test checks the new limit. I'd also add one test asserting
+    that bids from two different seeds never cross each other's offers.
+  - Docs:
+    - the "simulated sources produce it often" note in the README, plus its
+      crossed example line at line 93;
+    - the limitation bullet in design §11;
+    - the prices bullet in requirements §6.4.1, struck through and marked
+      "changed in review".
+  - Records: prompt #117, a DD-29 entry, and a review-log and time-log row.
+
+  One alternative: a spread of 1.5 times the offset would keep occasional
+  crossed books in the demo, so the flag shows up live. With 3 sources, though,
+  that still gives roughly 10–15% crossed books, so I recommend the "never
+  crossed" values above.
+
+  Tagging: this would come after submission-final. Either create a new tag
+  submission-final-2 on the new commit, or move submission-final to it. Moving
+  it means force-pushing the tag, which rewrites what the remote already has. I
+  recommend the new tag.
+
+  Should I make the two-constant change with the test and doc updates, run all
+  the presets, and commit it, waiting for your OK before tagging
+  submission-final-2 and pushing?
+
+❯ yes go ahead, tag submission-final-2
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Making the code and test change now.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The failing test is flaky because the ±0.01% offset with 6 decimals leaves
+  only about 200 possible bids per instrument, so different seeds sometimes
+  collide. I'll relax it to check for different streams rather than no shared
+  line. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The debug preset passes (393/393). Now running the remaining gates.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● All gates are green across release, asan and tsan, with formatting and tidy
+  clean. I'm re-capturing the README demo output from a real run so it stops
+  showing crossed books. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The new run has no crossed lines in the book log (0 of 42) and none on the
+  client side. Now I'll update the README sample and the docs.
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+● Now the records: prompts #117 and #118, DD-29, a review-log section, a
+  learning, and a time-log row.
+
+  Searched for 1 pattern, ran 5 shell commands (ctrl+o to expand)
+
+● Everything passes. Committing in three steps (fix, docs, records), then
+  tagging.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The crossed demo books are fixed and committed, and the last commit is tagged
+  submission-final-2. Nothing is pushed yet.
+
+  The fix: I changed two constants in quote_generator.cpp. Each source's bid now
+  stays within ±0.01% of the base price and the spread is 0.03%. Since the
+  spread is more than twice the offset, one source's bid can never be above
+  another's offer. The aggregator still publishes and flags crossed books
+  exactly as before; only the simulated data changed. In a real --rate 2 run,
+  none of the 42 quotes produced a crossed book.
+
+  Tests:
+  - The price-range test now checks the tighter ±0.01% limit.
+  - A new test, SourcesNeverCrossEachOther, runs three sources × 100,000 lines
+    and checks that each instrument's highest bid stays below its lowest offer.
+  - One existing test failed and I relaxed it: it required two different seeds
+    to never produce the same line. With the narrower range there are only about
+    200 possible bids per instrument at 6 decimals, so an occasional repeat is
+    expected. It now allows up to 5 repeats in 200 lines.
+
+  Debug, release, asan and tsan all pass 393/393. The Clang build, clang-format
+  and clang-tidy are clean.
+
+  Docs and records:
+  - The README demo output is re-captured from a new run, and its final-commit
+    line now names submission-final-2.
+  - design.md, requirements and learnings are updated.
+  - The prompt log has #117 and #118, with DD-29, a review-log section and a
+    time-log row (about 6 min AI time, 9 min total).
+
+  Commits: 0f27ec2 fix, a9a5164 docs, and 606d26d records. 606d26d is the new
+  final submission commit (606d26dfdc93f4ce1dd9b99054e593ab51c09a8c).
+
+  The exported session-10 transcript ends at #116, so prompts #117 and #118
+  appear only in the prompt log unless you export again.
+
+  Should I push main and the submission-final-2 tag to origin?
+
+❯ Yes its working. Can we pass something from command like which probabity to
+  get crossed. 1-100 to have 1% to 100% probablity to create crossed prices?
+  first suggest me how!
+
+● Yes, a command-line option can do this, and the change is small. Here's the
+  design; I haven't changed anything yet.
+
+  Option
+
+  Add --crossed-pct N, where N is 0–100 and the default is 0. With 0 the output
+  is exactly what it is today.
+
+  How the generator would create a crossed book
+
+  For each valid line, the generator draws a random number. With probability
+  N/100 that source quotes above the market:
+
+  normal:   bid = base × (1 ± 0.0001)            offer = bid + base × 0.0003
+  crossing: bid = base × (1.0005 ± 0.0001)       offer = bid + base × 0.0003
+
+  - A normal offer is at most base × 1.0004, so a crossing bid (at least base ×
+    1.0004, and above it in practice) is above every other source's offer.
+  - The quote is still valid on its own (bid < offer), so validation accepts it.
+  - The book is crossed whenever at least one other source has already quoted
+    that instrument.
+  - When that source next quotes the instrument normally, the book uncrosses by
+    itself. The flag shows up live and then clears, which is realistic.
+  - No change in core, engine or the publisher. It's about 10 lines in
+    QuoteGenerator, plus passing the value through cli and Application the same
+    way --invalid-ratio is passed.
+  - The extra random draw happens only when N > 0, so with the default every
+    seed gives exactly the same stream as now, and the README output stays
+    valid.
+
+  One thing to know: N is a per-line chance, not "N% of books"
+
+  A crossing quote stays in the book until that source quotes the same
+  instrument again. With 3 sources, --crossed-pct 1 gives roughly 3% crossed
+  books, not 1%. Every value still works: 0 never crosses, larger N crosses
+  more, and 100 crosses whenever two or more sources have quoted.
+
+  Making N exactly the share of crossed books would need the generators, which
+  run on separate threads, to share state. That's no longer simple, so I'd
+  document N as a per-line chance and say so in --help.
+
+  Tests
+
+  - CLI table: rows that accept 0, 1 and 100, and rows that reject -1, 101, abc
+    and an empty value.
+  - Generator, crossing share: at N = 10, the share of crossing lines over
+    100,000 lines is close to 10%, like the existing --invalid-ratio test.
+  - Generator, default unchanged: at N = 0, the stream is identical to today's
+    (same seed, same lines).
+  - Generator, crossing at 100: at N = 100 with three sources, the highest bid
+    is above the lowest offer for every instrument.
+  - Real run: --crossed-pct 0 gives no crossed lines in the book log and
+    --crossed-pct 50 gives some. BookLog.EveryLineHasTheCorrectBest already
+    checks the flag is correct on every line.
+
+  Records and tag
+
+  I'll log prompt #119 and your answer, add DD-30 with the review log, learnings
+  and time log, update --help, the README and requirements §10, and tag the
+  result submission-final-3. The fix from the last change isn't pushed yet, so I
+  can push both together at the end if you want.
+
+  Should I go with --crossed-pct as a whole number from 0 to 100, as you
+  described? The alternative is --crossed-ratio from 0 to 1, which matches the
+  existing --invalid-ratio.
+
+❯ yes, use --crossed-pct 0-100, go ahead and this is fine - gives roughly 3%
+  crossed books, not 1%, to keep it simple.
+  ⎿  1 skill available
+
+  Searched for 1 pattern, listed 1 directory, ran 3 shell commands (ctrl+o to expand)
+
+● Shifting every crossing quote up would leave the book uncrossed at 100%, so
+  I'm alternating: even-numbered sources cross above the market and odd-numbered
+  ones below. I'll record that in DD-30. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now the tests.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Debug passes at 410/410, but the 30% run alone wouldn't catch a stopped
+  direction alternation, so I'm adding a 100% run and then mutation tests to
+  confirm the rules are enforced. · summary
+  Ran 1 shell command (ctrl+o to expand)
+
+● All five mutations were caught. Now the full gates.
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+● All gates are clean. Next, a real run to measure what share of books each
+  setting actually crosses:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That matches the estimate: 1% crosses 2.4% of books, 10% crosses 27%, and 100%
+  crosses 99.9% (only the first quote of each instrument can't be crossed). Now
+  the docs.
+
+  Searched for 1 pattern, ran 5 shell commands (ctrl+o to expand)
+
+● Records are written. Before committing, I'm checking a stray mda.log file and
+  fixing the time estimate.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● mda.log is a 285 MB book log from a run on EURUSD, GBPUSD and USDJPY, probably
+  left by your own test run, so I'm leaving it alone and not committing it.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● --crossed-pct is in, committed and tagged submission-final-3. Nothing is
+  pushed yet.
+
+  Usage: --crossed-pct N, a whole number from 0 to 100, default 0. With N%, each
+  valid line quotes away from the market. With the default 0, the output is
+  exactly the same as before.
+
+  One change from the plan: shifting every crossing quote up doesn't work at
+  100%, because then all sources shift together and nothing crosses. So
+  even-numbered sources cross above the market and odd-numbered ones below. Any
+  crossing quote then crosses a normal one, and an up one crosses a down one.
+  This is recorded in DD-30. With a single source, nothing can cross.
+
+  Measured on real runs with 3 sources and 2 instruments, about 59,000 books
+  each:
+
+  ┌───────────────┬──────────────────────────────────────────────────────┐
+  │ --crossed-pct │                Share of crossed books                │
+  ├───────────────┼──────────────────────────────────────────────────────┤
+  │ 0             │ 0%                                                   │
+  ├───────────────┼──────────────────────────────────────────────────────┤
+  │ 1             │ 2.4%                                                 │
+  ├───────────────┼──────────────────────────────────────────────────────┤
+  │ 10            │ 26.8%                                                │
+  ├───────────────┼──────────────────────────────────────────────────────┤
+  │ 50            │ 88.2%                                                │
+  ├───────────────┼──────────────────────────────────────────────────────┤
+  │ 100           │ 99.9% (only an instrument's first quote can't cross) │
+  └───────────────┴──────────────────────────────────────────────────────┘
+
+  Tests and checks:
+  - 17 new tests: 8 CLI rows (accept 0, 37, 100; reject 101, -1, 1.5, abc,
+    empty), 4 generator tests, a 5-row generator table, and a book-log test on
+    real runs at 0, 30 and 100.
+  - I ran 5 deliberate bugs against the tests, and each one made a test fail.
+  - Debug, release, asan and tsan all pass 410/410; the Clang build,
+    clang-format and clang-tidy are clean.
+  - --help, the README, design.md and requirements are updated, and the records
+    now include prompts #119 and #120, DD-30, a review-log section, a learning
+    and a time-log row.
+
+  Commits: dd123f8 feature, ac6f3a3 docs, 53cfd79 records. The new final
+  submission commit is 53cfd79f49d58d0f02a0a8ddb73c59f6dfe5a96e
+  (submission-final-3).
+
+  There's an untracked 285 MB mda.log in the repo root. It wasn't created by my
+  runs, so it's probably from yours; I haven't touched or committed it. As
+  before, prompts #117–#120 appear only in the prompt log unless you export the
+  transcript again.
+
+  Should I push main and the submission-final-2 and submission-final-3 tags to
+  origin?
+
+❯ yes push main and both tags
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● main and both tags are pushed, and the remote now matches your local copy:
+
+  - main and submission-final-3 point to
+    53cfd79f49d58d0f02a0a8ddb73c59f6dfe5a96e, the commit to send as your final
+    submission.
+  - submission-final-2 points to 606d26d (the crossed-books fix without the new
+    option).
+
+  This request (prompt #121) isn't in the prompt log yet. Adding it now would
+  mean a new commit after submission-final-3. You could log it when you next
+  export the transcript, together with a session-11 transcript covering
+  #117–#121, and then tag again. Or you can leave the submission as it is.
+
+  The 285 MB mda.log is still untracked in the repo root, so it wasn't pushed.
+
+❯ Its fine. as long as --crossed-pct is checked in, all good. we can ignore
+  rest. Is how to compile app and run is documented anywhere?
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Yes, it's all in README.md:
+
+  - Prerequisites (README.md:7): Linux, GCC 15 or Clang 21, CMake ≥ 3.25, Ninja,
+    and internet access on the first configure (to download GoogleTest).
+  - Build and test (README.md:19): cmake --preset debug && cmake --build
+    --preset debug && ctest --preset debug, plus the release, asan and tsan
+    presets and the Clang build.
+  - Run (README.md:41):
+  cmake --preset release && cmake --build --preset release
+  ./build/release/apps/mda_aggregator --sources SRC_A,SRC_B,SRC_C --instruments
+  EURUSD,GBPUSD \
+      --rate 2 --listen 9000
+    It also covers the nc client demo (SNAPSHOT/SUBSCRIBE) with real output, the
+    book log, the exit codes and --help.
+  - --crossed-pct is described next to the crossed=1 explanation in the demo
+    section and listed in --help. Add --crossed-pct 10 to the run command above
+    to see crossed books.
+
+  Two small things are out of date. Neither affects building or running:
+
+  - Test count: the "Build and test" block says # run all tests (392), but there
+    are now 410.
+  - Run example: it doesn't show --crossed-pct.
+
+  Fixing either would need a new commit after submission-final-3, and you said
+  to leave the rest, so I haven't touched them.
+
+❯ <ide_opened_file>The user opened the file
+  <repo>/README.md in the IDE. This may or
+  may not be related to the current task.</ide_opened_file>
+
+❯ fix the test count and add --crossed-pct to README
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The count is confirmed at 410. Next I'll check that the new example command
+  works as written:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The example works: SRC_B, an odd-numbered source, quotes below the market and
+  the book shows crossed=1. Now I'll log prompts #121 to #123.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've fixed the test count and added a --crossed-pct example to the README.
+  Nothing is committed yet.
+
+  README.md:
+  - The test count in the "Build and test" block and in "Submission status" now
+    says 410 instead of 392.
+  - The Run section now shows how to get crossed books, with a ready-to-paste
+    command using --crossed-pct 10. It also says the percentage is a per-line
+    chance: 1% crosses about 2–3% of books and 10% crosses about 27%. I ran the
+    command as written and got crossed=1 lines.
+
+  docs/design.md: the testing-strategy section now says 410 tests as well. I
+  left 392 in docs/review-summary.md because that was the count when the review
+  was done.
+
+  Prompt log: entries #121–#123 are added, so the earlier gap is closed too.
+
+  To commit, I'd make two commits: docs: update test count and add a
+  --crossed-pct run example, then the prompt-log entries. After that I'd tag the
+  result submission-final-4 so the final-commit tag still points at the latest
+  commit, and push. The README line that names the final commit would need to
+  change to submission-final-4 in the same commit. The other option is no new
+  tag: submission-final-3 then stays the code submission and these docs commits
+  sit after it.
+
+  Should I commit these changes, tag them submission-final-4 and push main with
+  the tag?

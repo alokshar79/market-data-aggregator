@@ -930,3 +930,28 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** implemented `--crossed-pct`. While implementing, found a flaw in its own proposal: if every crossing quote is shifted up, at 100% all sources are shifted together and nothing crosses. Changed it so even-numbered sources cross above and odd-numbered below (`cross_above`), and recorded the change in DD-30. Tests: CLI rows, `CrossedPctTest` table, `CrossingLinesMatchTheirTags`, `CrossingQuotesCrossEveryOtherKind`, `CrossedPctAboveHundredThrows`, `BookLog.CrossedPctControlsCrossedBooks` (0, 30, 100). Mutation check: 5 of 5 caught. All presets 410/410, Clang, format, tidy (one complexity warning fixed with an `AssertionResult` helper). Measured real runs: N = 1 gives 2.4% crossed books, 10 gives 26.8%, 50 gives 88.2%, 100 gives 99.9%. Updated README, design.md, requirements §6.4 and §10, DD-30, review log, learnings and time log. Committed and tagged `submission-final-3`; not pushed, awaiting approval.
 **Outcome:** accepted.
+
+### #121 — 2026-12-15 — Push main and both tags
+> yes push main and both tags
+
+**AI response:** pushed `main` and the tags `submission-final-2` (606d26d) and `submission-final-3` (53cfd79), and checked them on the remote. Noted that this prompt was not yet logged.
+**Outcome:** accepted.
+
+### #122 — 2026-12-15 — Is building and running documented?
+> Its fine. as long as --crossed-pct is checked in, all good. we can ignore rest. Is how to compile app and run is documented anywhere?
+
+**AI response:** pointed to the README sections Prerequisites, Build and test, and Run (with the `nc` demo, book log, exit codes and `--help`). Noted two stale points: the test count (392, now 410) and no `--crossed-pct` example in Run.
+**Outcome:** answered.
+
+### #123 — 2026-12-15 — Fix the test count and add --crossed-pct to the README
+> fix the test count and add --crossed-pct to README
+
+**AI response:** updated the test count to 410 in the README (build block and submission status) and design.md §9; `docs/review-summary.md` keeps 392 as the count at the time of the review. Added a `--crossed-pct 10` example to the README Run section and ran it: `crossed=1` lines appear. Asked for approval to commit, tag and push.
+**Outcome:** accepted (#124).
+
+### #124 — 2026-12-15 — Commit, tag submission-final-4 and push, with the latest transcript
+> yes commit, tag submission-final-4 and push, inclued latestest transcript as well.
+
+**AI response:** checked `ai-usage/transcripts/session-10a.txt` (prompts #117–#123, all in this log): replaced a temporary path containing the local user name and a session id, and one home-directory path, with placeholders; no email addresses or account ids. Pointed the README's final-commit line at `submission-final-4`. Committed the README and design.md changes, then this log with the transcript, tagged `submission-final-4` and pushed `main` with the tag. This prompt came after the export, so only this log records it.
+**Outcome:** accepted.
+
