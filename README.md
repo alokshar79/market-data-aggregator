@@ -21,7 +21,7 @@ A C++17 market data aggregation service. Feed handlers generate quotes from seve
 ```bash
 cmake --preset debug             # configure into build/debug
 cmake --build --preset debug     # build
-ctest --preset debug             # run all tests (392)
+ctest --preset debug             # run all tests (410)
 ```
 
 | Preset | Purpose |
@@ -46,6 +46,12 @@ cmake --preset release && cmake --build --preset release
     --rate 2 --listen 9000
 ```
 It prints `listening on 127.0.0.1:9000` once it is ready. `--help` lists every option ([requirements §10](docs/requirements.md#10-configuration-cli)). `--rate` is lines per second per source; `--rate 0` (the default) runs the sources as fast as the aggregator takes them, which a terminal `nc` cannot keep up with, so it is disconnected as a slow client (FR-11).
+
+By default the simulated books are never crossed. To see crossed books (`crossed=1`), add `--crossed-pct N` (0–100): each valid line then quotes away from the market with chance N% (DD-30). It is a per-line chance, so the share of crossed books is higher, about 2–3% at `--crossed-pct 1` and 27% at 10 with three sources:
+```bash
+./build/release/apps/mda_aggregator --sources SRC_A,SRC_B,SRC_C --instruments EURUSD,GBPUSD \
+    --rate 2 --listen 9000 --crossed-pct 10
+```
 
 ### The `nc` demo
 
@@ -131,7 +137,7 @@ All targets compile with `-Wall -Wextra -Wpedantic -Werror`.
 
 ## Submission status
 
-**Core requirements (brief §2): all met.** Multiple concurrent simulated sources and instruments; latest valid quote per source and instrument; best bid and offer; a TCP consumer interface; validation rules V-1…V-7 documented in [requirements §2.2](docs/requirements.md#22-validation-rules); thread safety, RAII and clean shutdown; 392 automated tests under debug, asan and tsan.
+**Core requirements (brief §2): all met.** Multiple concurrent simulated sources and instruments; latest valid quote per source and instrument; best bid and offer; a TCP consumer interface; validation rules V-1…V-7 documented in [requirements §2.2](docs/requirements.md#22-validation-rules); thread safety, RAII and clean shutdown; 410 automated tests under debug, asan and tsan.
 
 **Optional extensions (brief §3):** out-of-order updates, async consumers and backpressure are done; stale-quote expiry and benchmarking are not (design.md §10). Logging is limited to the stats printout and the book log.
 
@@ -148,4 +154,4 @@ All targets compile with `-Wall -Wextra -Wpedantic -Werror`.
 
 **Time:** about 8–10 h was the brief's estimate; the time actually taken, per milestone, is in [docs/time-log.md](docs/time-log.md) (no scope was cut to fit the budget, DD-19).
 
-**Final submission commit:** the commit tagged `submission-final-3` (after submission: crossed demo books fixed, DD-29, and `--crossed-pct` added, DD-30). `submission-final` marks the first submission.
+**Final submission commit:** the commit tagged `submission-final-4` (after submission: crossed demo books fixed, DD-29, `--crossed-pct` added, DD-30, and the README updated for both). `submission-final` marks the first submission.

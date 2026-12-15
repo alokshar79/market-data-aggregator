@@ -164,7 +164,7 @@ The rules are V-1…V-7 in [requirements §2.2](requirements.md#22-validation-ru
 
 ## 9. Testing strategy
 
-392 tests (GoogleTest) in two executables, run under `debug`, `asan` (with UBSan) and `tsan`, plus a Clang build. ctest stops any test after 120 s, so a missed wake-up fails instead of hanging.
+410 tests (GoogleTest) in two executables, run under `debug`, `asan` (with UBSan) and `tsan`, plus a Clang build. ctest stops any test after 120 s, so a missed wake-up fails instead of hanging.
 
 | Technique | What it buys | Example |
 |---|---|---|
