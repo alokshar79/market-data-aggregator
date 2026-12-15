@@ -882,3 +882,15 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** committed `docs/review-summary.md` (`docs: add the M10 self-review summary`) and prompt-log entries #108 to #112 (`docs(ai-usage): log prompts #108-#112`), then pushed `main`. No tag: M10 is not finished (the fixes A1–A4 are still awaiting a decision).
 **Outcome:** accepted.
+
+### #113 — 2026-12-15 — No fixes for M10; do M12 in this session
+> Do not do any code changes as review summary is added. Lets do M12 in this session itself.
+
+**AI response:** applied no code change. Closed M10 in the records: measured its times (AI ~9 min, total 29 min), wrote the review-log M10 section (every finding with the decision: A1–A4 deferred by this prompt, D1–D3 deferred, R1–R8 rejected), DD-27 (plan questions, decisions, the latency points with a recommendation each) and three M10 learnings. Recorded skipping M11 as DD-28. For M12, read the brief's §8 and §11: added a README "Submission status" section (core requirements all met, incomplete items, next steps, time, final-commit reference), pointed design.md §5, §11 and §12 at the review summary, updated the roadmap and the time log, checked every link and anchor, and ran a clean clone (debug, tsan, Clang). Asked for approval to commit, then for the transcript export, the tags and the push.
+**Outcome:** accepted (#114).
+
+### #114 — 2026-12-15 — Commit and tag m10
+> yes commit and tag m10
+
+**AI response:** measured the M12 times up to this approval (AI ~8 min, total 16 min) and added the M12 row and the final total to the time log. Committed `docs: add submission status and link the self-review`, `docs: update learnings and time log for M10 and M12` and `docs(ai-usage): record M10 and M12`, and tagged `m10` on the last one. Not pushed: the push comes with `submission-final` after the transcript export.
+**Outcome:** accepted.

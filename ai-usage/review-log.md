@@ -349,3 +349,43 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 **Open concerns:** the cost and latency sections are analysis, not measurements. M11's benchmark target would measure them.
 
 **My review:** I approved the outline with all nine defaults and asked for two more sections, the cost of one tick and the latency of the timed waits (#99). I approved the commit, tag and push (#100).
+
+## M10: Self-review
+
+**What the AI produced:**
+- A review plan with eleven open questions, each with a default (#108). I approved every default, cut the tsan repeats from 20 to 3 and asked for medium effort, about 15 minutes (#109).
+- The gates: debug, release, asan and tsan (×3) presets, the Clang build, clang-format, and clang-tidy on every `.cpp`. All clean except one test failure under `release -j12`.
+- `/code-review medium` over the whole tree (9 findings) and a fresh read of the seven concurrency files (no defect found).
+- A findings report, written up at my request as [docs/review-summary.md](../docs/review-summary.md) (#111): 15 findings, none blocking, verdict "approve with changes", and 12 latency points.
+
+**How it was checked:**
+- **Every tool finding against the code.** Six of the nine `/code-review` findings were already documented limitations or deliberate choices (design.md §8, §11, DD-26), and one cited a line that does not exist (428 in a 74-line file).
+- **The one gate failure was reproduced, not dismissed.** `Signals.ExitsZeroAndPrintsStats/SigintUnderLoad` failed once under `release -j12`. 30 repeats on an idle machine passed; with 12 busy loops saturating the CPUs, the `Sigint` and `Sigterm` rows failed with every counter at 0. The binary was correct; the test signals before any quote is accepted and then requires `accepted != 0` (A1).
+
+**Findings and decisions** (details and failure scenarios in [docs/review-summary.md](../docs/review-summary.md)):
+
+| # | Finding | Severity | AI recommendation | Decision |
+|---|---|---|---|---|
+| A1 | `Signals.*` flaky under CPU load (test bug); probable cause of the M8 intermittent failures, not proven | non-blocking | Fix the test | **Deferred** (#113): no code changes in M10 |
+| A2 | requirements §6 calls a lock-free MPSC a "drop-in" | non-blocking | Fix the wording | **Deferred** (#113) |
+| A3 | requirements §11 says the aggregator "wakes on a timer" | non-blocking | Fix the wording | **Deferred** (#113) |
+| A4 | `closed()`-after-drain mutation not caught | non-blocking | Helper plus scripted-ring test | **Deferred** (#113) |
+| D1 | Half-closed client dropped | non-blocking | Defer, document | Deferred |
+| D2 | `EMFILE` on accept spins the publisher | non-blocking | Defer, document | Deferred |
+| D3 | Subscriptions per client unlimited | non-blocking | Defer, document | Deferred |
+| R1 | 1 ms poll breaks NFR-5 (tool rated it "important") | — | Reject: known (DD-26); a latency point, not a defect | Rejected |
+| R2 | `slow_clients` counts clients that left | — | Reject: documented (design §11) | Rejected |
+| R3 | `Aggregator::stop` spins without a publisher | — | Reject: documented; §7 order prevents it; wrong line number | Rejected |
+| R4 | `--help` matched as an option value | — | Reject: contrived; usage text is safe | Rejected |
+| R5 | `--sources SPOOF` exits 1, not 2 | — | Reject: deliberate (design §8) | Rejected |
+| R6 | Timeout overflow in `push_for`/`pop_batch_for` | — | Reject: documented precondition | Rejected |
+| R7 | `join()` throwing in `stop()` | — | Reject: unreachable | Rejected |
+| R8 | Thread-body exception terminates | — | Reject: deliberate (DD-21 Q8) | Rejected |
+
+The latency points (L1–L12) are recorded in DD-27. The AI's top two: an `eventfd` wake-up for the ring (L1) and `TCP_NODELAY` on accepted sockets (L2, found in this review). None implemented.
+
+**Things the AI was not sure of, flagged for review:** A1 as the cause of the M8 intermittent failures (the M8 script never recorded which test failed); L2's ~40 ms figure (the usual Linux delayed-ACK interaction, not measured here).
+
+**Open concerns:** the flaky `Signals` rows (A1) remain in the suite: they can fail on a loaded machine. Requirements §6 and §11 keep the two inaccurate sentences; design.md and the review summary state the correct position.
+
+**My review:** I approved the plan with all defaults, 3 tsan repeats and medium effort (#109), asked whether anything was blocking (#110), had the analysis written into `docs/review-summary.md` (#111) and committed (#112), and decided that M10 ends with the review summary: no code changes (#113).

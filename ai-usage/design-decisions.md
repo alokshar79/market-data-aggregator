@@ -539,3 +539,42 @@ All nine defaults accepted, plus two new sections (design.md §4 and §5).
 **A suggestion that came out of the latency section (not implemented):** the 1 ms publisher `poll` is on every update's path, because the SPSC ring has no file descriptor, so an update waits 0–1 ms for the publisher. That probably breaks NFR-5's p99 target (unmeasured). **Options:** (a) an `eventfd` the aggregator writes when it pushes into an empty ring, polled with the clients (one system call per burst on the aggregator's path); (b) busy-poll the ring on a dedicated core; (c) a shorter timeout (more idle wake-ups, same shape). **AI recommendation:** (a), if latency matters. For this milestone, document it and change no code ("No new code", #98). Recorded in design.md §5 and §12.
 
 **Reflected in:** `docs/design.md`, `README.md`, requirements header and §13, roadmap §2.
+
+## DD-27: Self-review scope, findings and latency points (prompts #108–#113)
+
+**Context:** M10 reviews the whole codebase at `m9` as a peer review (brief §9–§10). The latency points were to be raised, not implemented (#104, #108).
+
+**The plan's open questions** (each AI recommendation was the default): (1) blocking = incorrect behaviour, data loss, race or UB, a leak, a broken FR/NFR or CLAUDE.md rule; non-blocking = everything else. (2) A PR-style verdict. (3) `/code-review medium --max-findings all`, test code included. (4) clang-tidy on every `.cpp` plus the release preset. (5) tsan ×20 if under ~30 min. (6) Re-run the two M8 mutations 20× logging the failing test. (7) The `closed()`-after-drain race: (a) accept as a known gap, or (b) a helper templated on the ring plus a scripted-ring test; recommended (b). (8) Fix the requirements wording with the "changed in review" convention. (9) The latency section as design.md §13, this DD. (10) One `fix:` commit per fix with its test. (11) No new full mutation run.
+
+**My decision (#109):** "approved, go with all your defaults. do not run tsan 20 times. Just do it 3 times. you have already regress it. I want this phase to be medium effort over all. Like finish it in 15 minutes or so. Its just assignment not the code to release in production." Q6 was not run as planned: the gate failure found the flaky test directly.
+
+**Then (#113):** "Do not do any code changes as review summary is added." So none of A1–A4 is applied, design.md §13 is not written, and the review summary is the record of the findings and latency points.
+
+**Latency points and the AI's recommendation for each** (causes, gains and costs in [docs/review-summary.md §6](../docs/review-summary.md#6-latency-points-not-implemented)):
+
+| # | Point | AI recommendation |
+|---|---|---|
+| L1 | 1 ms publisher `poll`, no ring wake-up | Do first: `eventfd` on empty → non-empty |
+| L2 | No `TCP_NODELAY` on accepted sockets | Do with L1 |
+| L3 | 1 ms aggregator flush timeout | Leave (only when the ring is full) |
+| L4 | `std::string` ids | Later, after measurement |
+| L5 | `format_bbo` for every update | Later, after measurement |
+| L6 | One `send` per subscriber, client scan | When client counts grow |
+| L7 | Ingest mutex | Measure first; N SPSC rings rather than a lock-free MPSC |
+| L8 | `notify_one` on every push | Probably not worth it |
+| L9 | Timer slack on `poll` | Stopgap only, if L1 is not done |
+| L10 | Thread pinning / busy-poll | Production only |
+| L11 | Book-log I/O | None (debug only) |
+| L12 | Two clock reads per line | None (negligible) |
+
+**My decision:** document only (#104, #113). NFR-5 stays unmeasured.
+
+**Reflected in:** `docs/review-summary.md`, review log M10.
+
+## DD-28: Skip M11, go to submission (prompt #113)
+
+**Context:** after M10, roadmap M11 (optional extensions: stale-quote expiry, latency histogram, benchmark) was next, "only within budget". The time spent is already well past the brief's 8–10 h (time log), and the brief says "do not exceed the suggested effort simply to add optional features" (§8).
+
+**My decision (#113):** "Lets do M12 in this session itself." M11 is not done; its items are listed as next steps.
+
+**Reflected in:** roadmap §3, time log, README "Submission status".
