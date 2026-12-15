@@ -359,6 +359,22 @@ TEST(FeedHandlerTest, StopWhileRunningFlatOut) {
   EXPECT_EQ(handler.state(), FeedState::kStopped);
 }
 
+TEST(FeedHandlerTest, RateSpacesLinesOut) {
+  // 50 lines at 1000 lines/s sleep 1 ms after each, so they take at least 50 ms. sleep_for
+  // never returns early, so this lower bound holds on any machine; no upper bound is checked.
+  BoundedMpscQueue<Quote> q(kBigQueue);
+  Stats stats;
+  FeedConfig c = config("SRC_A", 1, 0.0, 50);
+  c.lines_per_second = 1000;
+  FeedHandler handler(c, q, stats);
+  const auto start = std::chrono::steady_clock::now();
+  handler.start();
+  ASSERT_TRUE(spin_until_for([&] { return handler.state() == FeedState::kFinished; }));
+  EXPECT_GE(std::chrono::steady_clock::now() - start, 50ms);
+  handler.stop();
+  EXPECT_EQ(stats.ingest.accepted.get(), 50U);
+}
+
 TEST(FeedHandlerTest, ClosedQueueStopsHandler) {
   BoundedMpscQueue<Quote> q(4);
   Stats stats;

@@ -16,15 +16,18 @@ add_executable(mda_tests
   unit/core/aggregator_core_test.cpp
   unit/core/parser_test.cpp
   unit/core/pending_publish_queue_test.cpp
+  unit/core/protocol_test.cpp
   unit/core/quote_book_test.cpp
   unit/core/validation_test.cpp
   unit/queue/bounded_mpsc_queue_test.cpp
   unit/queue/spsc_ring_test.cpp
   unit/engine/aggregator_test.cpp
   unit/engine/feed_handler_test.cpp
+  unit/engine/publisher_test.cpp
+  unit/net/tcp_test.cpp
   unit/sim/quote_generator_test.cpp
 )
-# Shared test helpers (thread_helpers.hpp) live in tests/unit.
+# Shared test helpers (thread_helpers.hpp, test_client.hpp) live in tests/unit.
 target_include_directories(mda_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unit)
-target_link_libraries(mda_tests PRIVATE mda_core mda_queue mda_sim mda_engine mda_warnings GTest::gtest_main)
+target_link_libraries(mda_tests PRIVATE mda_core mda_queue mda_sim mda_net mda_engine mda_warnings GTest::gtest_main)
 gtest_discover_tests(mda_tests DISCOVERY_MODE PRE_TEST)
