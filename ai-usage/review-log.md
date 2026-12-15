@@ -314,3 +314,13 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 - **Most published books are crossed across sources** (`crossed=1` on most demo lines). The generator draws each source's bid and offer independently within ±0.1% of the base price (DD-22), so one source's bid is often above another's offer. That is valid under V-5 and the crossed-book rule, but it does not look like a real market. A narrower spread per source would fix it.
 - **Shutdown takes up to `1 s / rate`** with a rate (M7 concern): at `--rate 1` about 1 s.
 - **`--listen` binds 127.0.0.1 only** (FR-9, DD-23).
+
+### M8 follow-up: book log (#91–#92, DD-25)
+
+**What the AI produced:** after the demo I asked how to see that the BBO is computed correctly (#91). The AI offered three options, recommended an optional book log written by the aggregator thread, and asked four questions with defaults, which I accepted (#92). Code: `QuoteBook::quotes()`, `format_book` (`include/mda/core/book_log.hpp`, `src/core/book_log.cpp`), `AggregatorCore::set_book_observer`, `Aggregator::set_book_log`, `--book-log` in the CLI and `Application`. Tests: a `FormatBook` table, an observer test, two CLI rows, `BookLog.EveryLineHasTheCorrectBest` (recomputes the best on every line of a real run), an unwritable-path test in the test process and in the process tests. 392 tests in total.
+
+**How it was checked:** a manual run with `--rate 5` (30 lines = `processed`, 26 `changed` = `emitted`); 7 mutations, all caught; debug, asan, tsan and Clang pass; the book-log tests passed 20 repeats; clang-format and clang-tidy clean.
+
+**Changes during the work (made by the AI itself):** one test bug (the parser read `SRC_B,` as a source on crossed lines); `apply_option` split into small setters because the new option pushed it over clang-tidy's complexity limit; `set_book_log` is a method rather than a constructor parameter, so the aggregator's constructor stays `noexcept`.
+
+**Open concerns:** the log is I/O on the aggregator thread (NFR-4). It is off by default and documented for use with `--rate`; unpaced, it slows the whole pipeline down. The checker verifies prices only; the tie rule (which source holds an equal best) is covered by the M3 scenario tables.

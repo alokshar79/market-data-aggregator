@@ -675,3 +675,45 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** committed `ai-usage/transcripts/session-08.txt` (one local path replaced, no other personal data) with prompt-log entries #85 to #87 and the corrected M8 AI time in the time log, and pushed `main`. This exchange came after the export, so only this log records it.
 **Outcome:** accepted. This is the last prompt of session 8.
+
+### #88 — 2026-12-15 — Commands to test the application by hand
+> okay before that lets test it. give me commands to test it.
+
+**AI response:** gave commands to build the release preset, run the test suites, start the aggregator with a rate, connect two `nc` clients (`SNAPSHOT`, `SUBSCRIBE`, a bad command), stop it with Ctrl-C and check the exit code and stats, and try the failure cases (bad options, a busy port, `--help`) and the slow-client cut-off without a rate. Not committed yet (after the session-8 export).
+**Outcome:** answered.
+
+### #89 — 2026-12-15 — Why is accepted (2304) larger than published (1934)?
+> this is what I got. how to explain differnece between accepted/2304  and published/1934 ?
+>
+> (followed by the pasted stats printout: accepted 2304, rejected.format 7, rejected.ids 5, rejected.source_mismatch 1, rejected.prices 3, rejected.crossed 1, rejected.timestamp 4, processed 2304, out_of_order 0, emitted 1934, published 1934, conflated 0, clients 4, slow_clients 0, received 1934)
+
+**AI response:** explained the stats as a funnel. All 2304 accepted quotes were processed (`processed == accepted`, out_of_order 0). Only 1934 changed an instrument's best bid or offer (price or source), and only a change emits an update (FR-7). The other 370 quotes were stored in the book but left the best unchanged: for example, a source that does not hold the best quoting a bid below the best bid and an offer above the best offer. No update was lost: conflated 0, so emitted = published = received. Not committed yet (after the session-8 export).
+**Outcome:** answered.
+
+### #90 — 2026-12-15 — Stats of an unpaced run with --publish-capacity 1
+> run without --rate and with --publish-capacity 1
+>
+> stats:
+>
+> (followed by the pasted stats printout: accepted 58469617, rejected.format 220795, rejected.ids 73957, rejected.source_mismatch 73946, rejected.prices 74027, rejected.crossed 73920, rejected.timestamp 73999, processed 58469617, out_of_order 0, emitted 48712518, published 85411, conflated 48627107, clients 2, slow_clients 0, received 85411)
+
+**AI response:** explained that the counters balance (85 411 + 48 627 107 = 48 712 518 emitted; received = published; processed = accepted): with a one-slot ring the aggregator never waits, and each new update for an instrument replaces the one waiting in the pending queue in its slot (§6.1), so 99.8% of updates were conflated and subscribers see the latest value with `seq` gaps. Also explained the rejected counts: about 1% of lines (the default `--invalid-ratio 0.01`), with `rejected.format` three times the others because three of the eight fixed invalid lines break V-1. Not committed yet (after the session-8 export).
+**Outcome:** answered.
+
+### #91 — 2026-12-15 — How to make the BBO computation visible (a debug log of the book)
+> How we can add visibility that BBO is done correctly. Like a debug log with all bids, all asks and best bid and best ask.
+
+**AI response:** offered options (DD-25): (a) an optional book log written by the aggregator thread, one line per applied quote with every source's bid/offer, the resulting best bid/offer and whether it changed, formatted by a pure `format_book` in `core`; (b) a `BOOK <instrument>` client command, which needs the per-source quotes in the publisher and a protocol change; (c) an input log plus an offline checker that replays it. Recommended (a), written to a file given by `--book-log PATH`, off by default, logging every applied quote (so unchanged and out-of-order ones are visible too), plus a test that re-checks every logged line (best bid = max of the bids, best offer = min of the offers). Noted that the log is I/O on the aggregator thread, which NFR-4 forbids for normal operation, so it is a debug option meant for use with `--rate`. Asked four questions in one batch, each with a default. No code written.
+**Outcome:** accepted (#92).
+
+### #92 — 2026-12-15 — Approve the book log with all four recommendations
+> yes go ahead with your all four recommendations.
+
+**AI response:** recorded DD-25 as decided and implemented the book log: `QuoteBook::quotes()`, a pure `format_book` in `core`, an optional observer on `AggregatorCore` (unset by default), `Aggregator::set_book_log`, `--book-log PATH` in the CLI, and `Application` opening the file before any thread starts and flushing it after the aggregator is joined. Tests: a `FormatBook` table, an observer test, CLI rows, a test that recomputes the best on every line of a real run, and unwritable-path tests. One test bug (the parser misread the source before `, crossed`). 7 mutations, all caught. 392 tests pass under debug, asan, tsan and Clang; format and tidy clean. Documented FR-17, §6.7, §10, README, learnings and the review log. Not committed: asked for approval.
+**Outcome:** accepted (#93).
+
+### #93 — 2026-12-15 — Commit the book log, tag and push
+> yes commit it, then tag and push
+
+**AI response:** committed the book log as `feat`, `test` and `docs` commits plus this AI-usage record (prompts #88–#93), each code commit built and tested on its own in a temporary worktree. Tagged `m8.1`, because `m8` was already pushed and moving it would rewrite a published tag, and pushed `main` and the tag.
+**Outcome:** accepted.

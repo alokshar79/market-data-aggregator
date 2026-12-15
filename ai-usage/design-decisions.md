@@ -494,3 +494,23 @@ All eight recommendations accepted.
 - The mutation run showed that three ordering mutations are equivalent: the §7 order is defence in depth (requirements §6.6.5).
 
 **Reflected in:** requirements §6.6 (decided in review), §10; `include/mda/core/cli.hpp`, `src/core/cli.cpp`, `src/core/stats.cpp`, `QuoteBook::current()`, `include/mda/engine/application.hpp`, `src/engine/application.cpp`, `apps/mda_aggregator.cpp`; tests in `tests/unit/core/cli_test.cpp`, `tests/unit/engine/application_test.cpp`, `tests/e2e/process_test.cpp`; README.
+
+## DD-25: Making the BBO computation visible (prompts #91–#92)
+
+**Context:** after the M8 demo I asked how to see that the BBO is computed correctly, "Like a debug log with all bids, all asks and best bid and best ask" (#91).
+
+**Options offered:**
+
+| # | Question | Options | AI recommendation |
+|---|---|---|---|
+| Q1 | Where does the visibility come from? | (a) an optional book log written by the aggregator thread after each applied quote, formatted by a pure `format_book(const QuoteBook&)` in `core`; (b) a `BOOK <instrument>` client command (the publisher would need every source's quote, so the aggregator would publish whole books and the protocol would change); (c) a log of accepted quotes plus an offline checker that replays them | **(a).** Only the aggregator owns the per-source quotes (§4), so it is the one place where the whole book is known without copying it to another thread. About 60 lines plus tests. |
+| Q2 | Which events are logged? | (a) every applied quote, marked `changed`, `unchanged` or `out_of_order`; (b) only quotes that change the best | **(a).** The unchanged ones are what explains `accepted` > `emitted` (#89), and `out_of_order` shows V-7. |
+| Q3 | Where does it go? | (a) a file given by `--book-log PATH`, off by default; (b) stderr | **(a).** It keeps the stats on stdout and the messages on stderr readable, and a file write rarely blocks. It is still I/O on the aggregator thread, which NFR-4 rules out for normal running, so it is a debug option for use with `--rate`. |
+| Q4 | When? | (a) now, as a small M8 follow-up before M9 (code, tests, its own commits); (b) in M11 (extensions) | **(a).** It also helps the M9 design document and the interview demo. |
+
+**My decision (#92, word for word):** "yes go ahead with your all four recommendations."
+All four recommendations accepted.
+
+**Changes during implementation (made by the AI, flagged for review):** `set_book_log(std::ostream&)` is a method called before `start()`, not a constructor parameter, so the aggregator's constructor stays `noexcept`. The logged best is `QuoteBook::current()` (the image last emitted), so an `unchanged` or `out_of_order` line shows the best that is still in force.
+
+**Reflected in:** FR-17, requirements §6.7 and §10; `include/mda/core/book_log.hpp`, `src/core/book_log.cpp`, `QuoteBook::quotes()`, `AggregatorCore::set_book_observer`, `Aggregator::set_book_log`, `AppConfig::book_log`, `Application`; tests in `tests/unit/core/book_log_test.cpp`, `tests/unit/core/aggregator_core_test.cpp`, `tests/unit/core/cli_test.cpp`, `tests/unit/engine/application_test.cpp`, `tests/e2e/process_test.cpp`; README.
