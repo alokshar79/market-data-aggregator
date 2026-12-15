@@ -514,3 +514,28 @@ All four recommendations accepted.
 **Changes during implementation (made by the AI, flagged for review):** `set_book_log(std::ostream&)` is a method called before `start()`, not a constructor parameter, so the aggregator's constructor stays `noexcept`. The logged best is `QuoteBook::current()` (the image last emitted), so an `unchanged` or `out_of_order` line shows the best that is still in force.
 
 **Reflected in:** FR-17, requirements §6.7 and §10; `include/mda/core/book_log.hpp`, `src/core/book_log.cpp`, `QuoteBook::quotes()`, `AggregatorCore::set_book_observer`, `Aggregator::set_book_log`, `AppConfig::book_log`, `Application`; tests in `tests/unit/core/book_log_test.cpp`, `tests/unit/core/aggregator_core_test.cpp`, `tests/unit/core/cli_test.cpp`, `tests/unit/engine/application_test.cpp`, `tests/e2e/process_test.cpp`; README.
+
+## DD-26: Design document outline and scope (prompts #98–#99)
+
+**Context:** for M9 I asked for an outline of `docs/design.md` and the README changes, with all open questions in one batch, before any writing (#98).
+
+**The open questions** (word for word from the AI's outline; each recommendation was the default):
+
+| # | Question | AI recommendation |
+|---|---|---|
+| 1 | Diagrams: copy only the §1 flowchart and link §7 and §8? | Yes. |
+| 2 | DD-5 (the pipeline vs per-instrument locks vs sharding): add it to §5 even though your list leaves it out? | Yes. It's the first thing an interviewer will ask about. |
+| 3 | Mutation results: one summary row per milestone (count, caught, survivors and why), linking to §6.3.5, §6.5.6 and §6.6.5? | Yes, summary only. |
+| 4 | Open concerns: list only those still open and drop the ones later resolved (for example "TCP undecided" and "no nc demo yet")? Keep the awkward ones, such as most demo books being crossed and the two unexplained intermittent mutation-run failures? | Yes to both. |
+| 5 | Stale text elsewhere: the requirements header ("design.md (M6) will cover…", "Status: draft for review"), the outdated §13 time estimate (struck through and marked "changed in review"), and roadmap §2, which leaves out `tests/unit/net`. Fix them in M9 as one small `docs:` commit? | Yes. |
+| 6 | Real captured output: run the release binary once and paste 2–3 real `BBO` lines and one book-log line into the README and design.md? | Yes. Every sample will be real, none made up. |
+| 7 | Clean-clone check: run all four presets (debug, release, asan, tsan) from a fresh clone in the scratchpad, rather than only debug? | All four, run in the background. |
+| 8 | Time breakdown: link to docs/time-log.md and don't repeat it in design.md? | Link only. |
+| 9 | Learnings: add M9 learnings only if something is actually learned, rather than adding one just to tick the box? | Yes. |
+
+**My decision (#99, word for word):** "Write docs/design.md and the README changes and Add two more sectons or adjust follwowing two points in some revelant section for design doc - 1. Add Big O notation complexity for end to end for 1 tick which create BBO with and without Pending Quotes to publish. 2. Add Minimum latency in end to end flow because of blocking call with timeout."
+All nine defaults accepted, plus two new sections (design.md §4 and §5).
+
+**A suggestion that came out of the latency section (not implemented):** the 1 ms publisher `poll` is on every update's path, because the SPSC ring has no file descriptor, so an update waits 0–1 ms for the publisher. That probably breaks NFR-5's p99 target (unmeasured). **Options:** (a) an `eventfd` the aggregator writes when it pushes into an empty ring, polled with the clients (one system call per burst on the aggregator's path); (b) busy-poll the ring on a dedicated core; (c) a shorter timeout (more idle wake-ups, same shape). **AI recommendation:** (a), if latency matters. For this milestone, document it and change no code ("No new code", #98). Recorded in design.md §5 and §12.
+
+**Reflected in:** `docs/design.md`, `README.md`, requirements header and §13, roadmap §2.

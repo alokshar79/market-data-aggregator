@@ -741,3 +741,50 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** committed prompt-log entries #96 and #97 and pushed `main`. Noted that the M9 starter prompt says "Entry #96 is uncommitted", which is no longer true, so that sentence should be dropped from it.
 **Outcome:** accepted. This is the last prompt of session 8.
+
+### #98 — 2026-12-15 — Start M9: outline of design.md and the README first
+> We're starting session 9. Read CLAUDE.md (and docs/learnings.md), then docs/roadmap.md and docs/requirements.md. Check `git log --oneline` and `git tag` to confirm M0–M8 (and m8.1) are done. Check the last entry in ai-usage/prompt-log.md: log this prompt as the next number. Entry #96 is uncommitted: include it in the M9 docs(ai-usage) commit. Measure AI time and total time for M9 as CLAUDE.md describes (DD-19).
+>
+> Start M9 (design documentation and README) as described in roadmap §3. Read the brief in assignment-doc/Home_Assessment.pdf first, especially what it asks the design documentation and README to contain, and make sure every item it asks for is covered.
+>
+> Working style (same as M8):
+> - First, an outline only: the sections of docs/design.md with one line each, the README changes, and ALL open questions in one batch, each with your recommendation as the default. Wait for my approval before writing.
+> - Simplest version first. Short sections. No new code.
+> - design.md explains *why*; requirements.md stays the *what*. Link to requirements sections, FR/NFR ids and DD ids instead of copying them. Reuse the existing Mermaid diagrams by reference, or copy at most the main one.
+> - Every claim must be true of the code as it is now. Check it against the code and the tests, and name the file or test that backs each claim.
+>
+> Scope for docs/design.md:
+> - Architecture and data flow (threads, queues, ownership), and the concurrency model: what is shared, how, and why it is race-free (one line per mechanism).
+> - Key decisions with the alternatives considered and why they were rejected: in-process sources (DD-22), lean TCP publisher (DD-23), ordered conflation (DD-10), mutex MPSC vs lock-free SPSC, the tie rule (DD-16), signals with sigwait (DD-24), the book log (DD-25).
+> - Testing strategy: table tests, scenario tables, wait counters instead of sleeps, tsan, mutation checks (with their results), end-to-end and process tests.
+> - Limitations and known gaps (requirements §12, the open concerns in the review log), production evolution and extension hooks (§11).
+>
+> Scope for README:
+> - Prerequisites, build, test (all presets), run, the nc demo, the book log, and the exit codes. A short "where to read next" pointing to design.md, requirements.md and ai-usage/.
+>
+> Verification:
+> - Every link and file path in both documents resolves.
+> - Follow the README's commands from a clean `git clone` into a temporary directory: configure, build and test pass.
+> - Mermaid: no `;` in message text.
+>
+> Review focus: I will read design.md as an interviewer would. Flag anything you are unsure is true.
+
+**AI response:** confirmed M0–M8 and `m8.1` are tagged; noted that #96 and #97 are already committed (#97), so the "#96 is uncommitted" sentence is stale and this prompt is #98. Read the brief (§5, §6, §8, §11 for what the documents must contain), the roadmap, requirements, DD-5 to DD-25 and the review log's open concerns. Proposed an outline of `docs/design.md`, the README changes and nine open questions with defaults. No document written yet.
+**Outcome:** accepted with two additions (#99).
+
+### #99 — 2026-12-15 — Approve the M9 outline; add tick complexity and timeout latency
+> Write docs/design.md and the README changes and
+>
+> Add two more sectons or adjust follwowing two points in some revelant section for design doc -
+>
+> 1. Add Big O notation complexity for end to end for 1 tick which create BBO with and without Pending Quotes to publish.
+> 2. Add Minimum latency in end to end flow because of blocking call with timeout.
+
+**AI response:** wrote `docs/design.md` (12 sections, including the two requested: §4 the cost of one tick in big-O, O(*L* + *S* + *C* log *k*) plus one `send` per subscriber, with publishing O(1) when nothing is pending and O(1 + *f*) amortised O(1) when updates are pending; §5 the latency the timed waits add: 0–1 ms on every update from the publisher's 1 ms `poll`, up to about 2 ms on the conflation path, none from the feeds' `push_for`, so NFR-5's p99 target is probably not met, unmeasured) and the README changes with real captured output. Fixed stale text in requirements (header, §13, a wrong test-helper path since M7), the roadmap layout and an M8 review-log concern that misdescribed the generator. Recorded DD-26 (the outline questions and an `eventfd` suggestion, not implemented), the M9 review-log section and three learnings. Checked links, anchors and paths with a script, and ran the README's commands from a clean clone: debug, release, asan and tsan pass 392 tests each, and the Clang build passes. Not committed: asked for approval. The closing summary said the AI time of this turn was "about 40 min so far"; that was a guess, and the session file shows 11 min 42 s (corrected in #100).
+**Outcome:** accepted (#100).
+
+### #100 — 2026-12-15 — Commit M9, tag and push
+> yes commit, tag m9 and push
+
+**AI response:** measured the M9 times from the session file and corrected its earlier guess of the AI time. Added the time-log row, then committed `docs: add design document and update README`, `docs: fix stale text in requirements and roadmap`, `docs: update learnings and time log for M9` and this AI-usage record, tagged `m9` and pushed `main` and the tag.
+**Outcome:** accepted.

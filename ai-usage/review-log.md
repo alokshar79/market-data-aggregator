@@ -311,7 +311,7 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 **Open concerns:**
 - **Two unexplained intermittent failures in the mutation runs.** `aggregator-before-feeds` was "caught" in 2 of 10 runs and `seed-not-per-source` in 1 of 9. The script recorded only "caught", not which test failed, and it has not been reproduced since: 0 in 8 targeted reruns, 0 in 20 rounds of both full suites and 15 rounds of the M8 suites on unchanged code, 0 in 10 tsan rounds. Some test may fail intermittently under load.
 - **The §7 order is not enforced by any test,** because it is not needed for correctness with the current contracts (§6.6.5). Only publisher-before-aggregator is observable.
-- **Most published books are crossed across sources** (`crossed=1` on most demo lines). The generator draws each source's bid and offer independently within ±0.1% of the base price (DD-22), so one source's bid is often above another's offer. That is valid under V-5 and the crossed-book rule, but it does not look like a real market. A narrower spread per source would fix it.
+- **Most published books are crossed across sources** (`crossed=1` on most demo lines). ~~The generator draws each source's bid and offer independently within ±0.1% of the base price (DD-22)~~ **Corrected in M9:** the generator draws each source's bid within ±0.1% of the base price and sets the offer 0.01% above it (`src/sim/quote_generator.cpp`), so the offset between sources is ten times the spread, and one source's bid is often above another's offer. That is valid under V-5 and the crossed-book rule, but it does not look like a real market. ~~A narrower spread per source would fix it.~~ A narrower offset between sources (or a wider spread) would fix it.
 - **Shutdown takes up to `1 s / rate`** with a rate (M7 concern): at `--rate 1` about 1 s.
 - **`--listen` binds 127.0.0.1 only** (FR-9, DD-23).
 
@@ -324,3 +324,28 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 **Changes during the work (made by the AI itself):** one test bug (the parser read `SRC_B,` as a source on crossed lines); `apply_option` split into small setters because the new option pushed it over clang-tidy's complexity limit; `set_book_log` is a method rather than a constructor parameter, so the aggregator's constructor stays `noexcept`.
 
 **Open concerns:** the log is I/O on the aggregator thread (NFR-4). It is off by default and documented for use with `--rate`; unpaced, it slows the whole pipeline down. The checker verifies prices only; the tie rule (which source holds an equal best) is covered by the M3 scenario tables.
+
+## M9: Design documentation and README
+
+**What the AI produced:**
+- An outline first (#98): the sections of `docs/design.md`, the README changes and nine open questions with defaults. I approved it and added two sections: the cost of one tick in big-O, with and without pending updates, and the latency the timed waits add (#99, DD-26).
+- `docs/design.md`: architecture and components (the §1 diagram copied), data flow and ownership, the concurrency model (one row per shared object with the test that backs it), the cost of one tick, the latency of the timed waits, eight decisions with the alternatives rejected, assumptions, error handling, the testing strategy with a mutation summary per milestone, the status of the brief's optional extensions, limitations, and production evolution.
+- `README.md`: status line, `from_chars` and `nc` prerequisites, a release build before Run, real captured `nc`, stats and book-log output, an exit-code table, and "where to read next".
+- Stale text fixed: the requirements header ("design.md (M6) will cover…", "draft for review"), §13's time estimate (struck through, changed in review), a wrong test-helper path in §6.5.6 (`tests/unit/engine/test_client.hpp`, wrong since M7), the roadmap's test layout (no `net`), the README's Clang command (it reconfigured `build/debug`), and the M8 concern above about the generator.
+
+**How it was checked:**
+- **Claims against the code.** Every row of the concurrency, cost and latency tables was checked against the source it names (`bounded_mpsc_queue.hpp`, `spsc_ring.hpp`, `quote_book.cpp`, `pending_publish_queue.hpp`, `aggregator.cpp`, `publisher.cpp`, `feed_handler.cpp`, `application.hpp`), and every test it names exists.
+- **Real output.** The README samples come from one run of the release binary (`--rate 2`, three sources, two instruments, `--book-log`): exit code 0, `processed == accepted`, `received == published`.
+- **Links.** A script resolved every relative link, every `#anchor` (GitHub's heading slugs) and every code path in the README, design.md, requirements.md and the roadmap. The only misses are a glob and the deleted `mda_feed_sim.cpp`, which is mentioned as history.
+- **Clean clone.** The README's commands, run in a fresh clone with the new documents: debug, release, asan and tsan configure, build and pass; the Clang build passes.
+- **Mermaid.** No `;` in the copied diagram.
+
+**Things the AI was not sure of, flagged for review:**
+- **NFR-5's latency target is probably not met.** This comes from reading the code, not from a measurement: the publisher learns of a new update only when its 1 ms `poll` returns, because the ring has no file descriptor. design.md §5 says so and proposes an `eventfd` (DD-26). Nothing has been measured.
+- **"A lock-free MPSC is a drop-in later"** (requirements §6, DD-7) overstates it: `push_for` and `pop_batch` block, so a lock-free queue would still need a wait mechanism. design.md says "not a drop-in"; requirements §6 is left as written.
+- **The async-handler alternative for signals** comes from requirements §4 ("No async signal handlers are needed"). It was not one of DD-24's options.
+- **Stale-quote expiry:** requirements §11 says the aggregator "wakes on a timer"; today it waits with a timeout only while updates are pending. design.md §10 says expiry needs that change.
+
+**Open concerns:** the cost and latency sections are analysis, not measurements. M11's benchmark target would measure them.
+
+**My review:** I approved the outline with all nine defaults and asked for two more sections, the cost of one tick and the latency of the timed waits (#99). I approved the commit, tag and push (#100).
