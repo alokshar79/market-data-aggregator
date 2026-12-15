@@ -32,8 +32,10 @@ constexpr std::array<InvalidSample, QuoteGenerator::kInvalidCount> kInvalidLines
 }};
 
 constexpr std::string_view kSourcePlaceholder = "{src}";
-constexpr double kMaxOffset = 0.001; ///< Valid prices: base ± 0.1%.
-constexpr double kSpread = 0.0001;   ///< Offer = bid + 0.01% of the base.
+// The spread is more than twice the largest offset, so one source's bid is never above another
+// source's offer: the simulated books are not crossed across sources (DD-29).
+constexpr double kMaxOffset = 0.0001; ///< Valid prices: base ± 0.01%.
+constexpr double kSpread = 0.0003;    ///< Offer = bid + 0.03% of the base.
 constexpr int kPriceDecimals = 6;
 
 void append_price(std::string& out, double value) {
@@ -112,7 +114,7 @@ GeneratedLine QuoteGenerator::next(std::int64_t ts_ns) {
   }
   const std::size_t k = pick(instruments_.size());
   const double base = base_price(k);
-  const double bid = base + (base * kMaxOffset * ((2.0 * uniform()) - 1.0)); // base ± 0.1%
+  const double bid = base + (base * kMaxOffset * ((2.0 * uniform()) - 1.0)); // base ± 0.01%
   const double offer = bid + (base * kSpread);
 
   std::string line = source_;

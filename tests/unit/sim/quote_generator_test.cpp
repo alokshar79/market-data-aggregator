@@ -62,7 +62,9 @@ TEST(QuoteGeneratorTest, DifferentSeedsDifferentStreams) {
   for (std::size_t i = 0; i < la.size(); ++i) {
     same += la[i].text == lb[i].text ? 1 : 0;
   }
-  EXPECT_EQ(same, 0U);
+  // Each instrument has only about 200 bids on the 6-decimal grid (base ± 0.01%), so a line can
+  // repeat by chance (about 0.3 expected here). Different streams share almost no lines (DD-29).
+  EXPECT_LE(same, 5U);
 }
 
 TEST(QuoteGeneratorTest, EveryLineMatchesItsTag) {
@@ -95,7 +97,7 @@ TEST(QuoteGeneratorTest, EveryInvalidLineOccurs) {
   }
 }
 
-/// A valid line is uncrossed and within 0.1% of its instrument's base price (§6.4.1).
+/// A valid line is uncrossed and within 0.01% of its instrument's base price (§6.4.1).
 ::testing::AssertionResult plausible(const std::string& text) {
   const std::optional<Quote> q = parse_quote_line(text);
   if (!q) {
@@ -106,7 +108,7 @@ TEST(QuoteGeneratorTest, EveryInvalidLineOccurs) {
       std::find(kInstruments.begin(), kInstruments.end(), quote.instrument) - kInstruments.begin());
   const double base = QuoteGenerator::base_price(k);
   // 1e-6 allows for printing with 6 decimals.
-  if (quote.bid >= quote.offer || std::abs(quote.bid - base) > (0.001 * base) + 1e-6) {
+  if (quote.bid >= quote.offer || std::abs(quote.bid - base) > (0.0001 * base) + 1e-6) {
     return ::testing::AssertionFailure() << "implausible: " << text;
   }
   return ::testing::AssertionSuccess();
@@ -116,6 +118,29 @@ TEST(QuoteGeneratorTest, ValidPricesAreBasePlusOrMinusOffset) {
   QuoteGenerator gen = make(0.0, 5);
   for (std::size_t i = 0; i < 100'000; ++i) {
     ASSERT_TRUE(plausible(gen.next(kBaseTs + static_cast<std::int64_t>(i)).text)) << i;
+  }
+}
+
+/// Over three sources, the highest bid for each instrument stays below its lowest offer, so no
+/// combination of their quotes gives a book crossed across sources (DD-29).
+TEST(QuoteGeneratorTest, SourcesNeverCrossEachOther) {
+  std::vector<double> max_bid(kInstruments.size(), 0.0);
+  std::vector<double> min_offer(kInstruments.size(), 1e9);
+  const std::array<const char*, 3> sources{"SRC_A", "SRC_B", "SRC_C"};
+  for (std::size_t s = 0; s < sources.size(); ++s) {
+    QuoteGenerator gen(sources.at(s), kInstruments, 0.0, 11 + s);
+    for (const GeneratedLine& line : generate(gen, 100'000)) {
+      const Quote quote = parse_quote_line(line.text).value_or(Quote{});
+      const auto k = static_cast<std::size_t>(
+          std::find(kInstruments.begin(), kInstruments.end(), quote.instrument) -
+          kInstruments.begin());
+      ASSERT_LT(k, kInstruments.size()) << line.text;
+      max_bid.at(k) = std::max(max_bid.at(k), quote.bid);
+      min_offer.at(k) = std::min(min_offer.at(k), quote.offer);
+    }
+  }
+  for (std::size_t k = 0; k < kInstruments.size(); ++k) {
+    EXPECT_LT(max_bid.at(k), min_offer.at(k)) << kInstruments.at(k);
   }
 }
 
