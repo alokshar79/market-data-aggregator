@@ -1,7 +1,9 @@
+#include "mda/core/protocol.hpp"
 #include "mda/core/quote_book.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <utility>
@@ -113,13 +115,38 @@ Quote make_quote(const Input& in) {
 
 class QuoteBookScenario : public ::testing::TestWithParam<BookCase> {};
 
+/// current() is the last emitted update, or nothing before the first one (DD-24 Q3).
+::testing::AssertionResult current_is(const QuoteBook& book,
+                                      const std::optional<BestQuoteUpdate>& last) {
+  const std::optional<BestQuoteUpdate> now = book.current();
+  if (now.has_value() != last.has_value()) {
+    return ::testing::AssertionFailure() << "current() has_value=" << now.has_value();
+  }
+  if (!last.has_value()) {
+    return ::testing::AssertionSuccess();
+  }
+  const std::string got = format_bbo(now.value_or(BestQuoteUpdate{}));
+  const std::string want = format_bbo(last.value_or(BestQuoteUpdate{}));
+  if (got != want ||
+      now.value_or(BestQuoteUpdate{}).recv_ns != last.value_or(BestQuoteUpdate{}).recv_ns) {
+    return ::testing::AssertionFailure() << "current() " << got << ", last emitted " << want;
+  }
+  return ::testing::AssertionSuccess();
+}
+
 TEST_P(QuoteBookScenario, EmitsExpectedUpdates) {
   QuoteBook book(kInstrument);
   std::uint64_t last_seq = 0;
+  std::optional<BestQuoteUpdate> last_update;
   const auto& steps = GetParam().steps;
+  EXPECT_TRUE(current_is(book, last_update)) << "before any step";
   for (std::size_t i = 0; i < steps.size(); ++i) {
     const ApplyResult r = book.apply(make_quote(steps[i].in));
     EXPECT_TRUE(matches(r, book, steps[i], last_seq)) << "step " << i + 1;
+    if (r.update.has_value()) {
+      last_update = r.update;
+    }
+    EXPECT_TRUE(current_is(book, last_update)) << "step " << i + 1;
     last_seq = book.seq();
   }
 }

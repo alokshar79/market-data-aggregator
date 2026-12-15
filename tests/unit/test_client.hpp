@@ -90,6 +90,10 @@ public:
 
   void close() { fd_.reset(); }
 
+  /// True once a read has seen the publisher close the connection (EOF or reset), so a caller
+  /// can tell that from the deadline after read_line() returns std::nullopt.
+  bool eof() const noexcept { return closed_; }
+
 private:
   /// Appends what arrives before the deadline. False on EOF, error or the deadline.
   bool fill(std::chrono::steady_clock::time_point deadline) {
