@@ -729,3 +729,15 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** committed `ai-usage/transcripts/session-08b.txt` (three local paths replaced, no other personal data) with prompt-log entries #94 and #95, and pushed `main`. This exchange came after the export, so only this log records it.
 **Outcome:** accepted. This is the last prompt of session 8.
+
+### #96 — 2026-12-15 — Prompt for M9
+> give me prompt for M9
+
+**AI response:** gave a starter prompt for M9 (design documentation and README) in the same working style as M8: read the brief's documentation sections first, propose an outline for `docs/design.md` and the README changes with all open questions in one batch, then write after approval; reuse the requirements diagrams instead of duplicating them; check every claim against the code; verify the README by following it from a clean clone. Committed on request (#97) rather than with M9's AI-usage commit.
+**Outcome:** answered.
+
+### #97 — 2026-12-15 — Commit prompt #96 and push
+> commit prompt #96 and push
+
+**AI response:** committed prompt-log entries #96 and #97 and pushed `main`. Noted that the M9 starter prompt says "Entry #96 is uncommitted", which is no longer true, so that sentence should be dropped from it.
+**Outcome:** accepted. This is the last prompt of session 8.
