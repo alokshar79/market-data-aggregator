@@ -578,3 +578,23 @@ All nine defaults accepted, plus two new sections (design.md §4 and §5).
 **My decision (#113):** "Lets do M12 in this session itself." M11 is not done; its items are listed as next steps.
 
 **Reflected in:** roadmap §3, time log, README "Submission status".
+
+## DD-29: Simulated sources never produce crossed books (prompts #117–#118)
+
+**Context:** after submission, the user asked to fix the crossed prices in the simplest way (#117). Requirements §2 (V-5 note) decided that a book crossed across sources is published and flagged, not suppressed, and that is unchanged. The problem was the data: each source's bid was drawn within ±0.1% of the base price with a spread of 0.01%, so almost every demo book was crossed (design.md §11 listed it as a known gap).
+
+**Options offered:**
+1. Offset ±0.01%, spread 0.03%: the spread is more than twice the offset, so no source's bid can exceed another's offer. The demo is never crossed; the flag stays covered by the unit tests that build crossed books by hand. **(Recommended.)**
+2. Spread about 1.5× the offset: occasional crossed books, so the flag shows up live, but about 10–15% of books with three sources.
+
+Not offered as simplest: a shared per-instrument price across sources (state shared between generator threads).
+
+**AI recommendation:** option 1: two constants, no code path changes, realistic (EURUSD 1.0000/1.0003), and a test can assert it for every line.
+
+**Tag:** the AI recommended a new tag `submission-final-2` rather than moving `submission-final`, which was already pushed (moving it rewrites a published ref).
+
+**My decision (#118):** "yes go ahead, tag submission-final-2".
+
+**Consequence found in implementation:** the narrower offset leaves about 200 possible bids per instrument at 6 decimals, so `DifferentSeedsDifferentStreams` (which required zero equal lines between two seeds) failed with one equal line in 200; it now allows at most 5.
+
+**Reflected in:** `src/sim/quote_generator.cpp`, `tests/unit/sim/quote_generator_test.cpp`, requirements §6.4.1 and §6.4.6, design.md §1 and §11, README demo output.

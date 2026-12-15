@@ -389,3 +389,15 @@ The latency points (L1–L12) are recorded in DD-27. The AI's top two: an `event
 **Open concerns:** the flaky `Signals` rows (A1) remain in the suite: they can fail on a loaded machine. Requirements §6 and §11 keep the two inaccurate sentences; design.md and the review summary state the correct position.
 
 **My review:** I approved the plan with all defaults, 3 tsan repeats and medium effort (#109), asked whether anything was blocking (#110), had the analysis written into `docs/review-summary.md` (#111) and committed (#112), and decided that M10 ends with the review summary: no code changes (#113).
+
+## Post-submission: crossed demo books (DD-29)
+
+**What the AI produced:** two constants in `QuoteGenerator` (offset ±0.01%, spread 0.03%), a tightened price test, a new `SourcesNeverCrossEachOther` test, a relaxed `DifferentSeedsDifferentStreams`, and updated docs with re-captured README output.
+
+**How it was checked:** the argument first: valid bids lie in base × (1 ± 0.0001), so every offer is at least base × (1 + 0.0002), above every bid. `SourcesNeverCrossEachOther` checks it over three sources × 100 000 lines. All presets (debug, release, asan, tsan) 393/393, Clang build, clang-format, clang-tidy on the changed files. A real `--rate 2` run: 42 quotes, no `crossed` in the book log, `crossed=0` on every `BBO` line.
+
+**Changes and rejections:** one existing test failed and was relaxed, not the code: equal lines between seeds are now expected occasionally on the coarser price grid (DD-29). No mutation run: the new test fails for the old constants by construction (the old book was crossed almost always).
+
+**Open concerns:** the `crossed=1` path is no longer seen in the demo; it is covered by `QuoteBook`, `FormatBbo/Crossed` and `FormatBook` unit tests and by `BookLog.EveryLineHasTheCorrectBest`'s check that `crossed` appears exactly when bid > ask.
+
+**My review:** I asked for the simplest fix (#117) and approved the recommended option and the new tag (#118).

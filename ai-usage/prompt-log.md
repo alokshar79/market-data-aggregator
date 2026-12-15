@@ -906,3 +906,15 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** committed `ai-usage/transcripts/session-10.txt` (one local path replaced) with prompt-log entries #115 and #116, tagged that commit `submission-final`, and pushed `main` with the `m10` and `submission-final` tags. This exchange came after the export, so only this log records it.
 **Outcome:** accepted. This is the last prompt of session 10.
+
+### #117 — 2026-12-15 — How to fix the crossed prices, simplest way
+> one important change is to fix the crossed prices. How we can fix it in simplest way>?
+
+**AI response:** explained that the aggregator's crossed handling is correct (requirements: publish and flag) and the cause is the simulated data: each source's bid is drawn within ±0.1% of the base but the spread is 0.01%, so two sources' bids differ by up to twenty spreads and almost every demo book is crossed (already a known gap in design.md §11). Proposed the simplest fix: two constants, offset ±0.01% and spread 0.03%, so the spread exceeds twice the offset and no source's bid can be above another's offer. Offered the alternative of a spread of 1.5× the offset (occasional crosses, but still about 10–15% with three sources) and recommended "never crossed". Listed the test, doc and record changes, and recommended a new tag `submission-final-2` over moving `submission-final` (which would force-push a published tag).
+**Outcome:** accepted (#118).
+
+### #118 — 2026-12-15 — Go ahead, tag submission-final-2
+> yes go ahead, tag submission-final-2
+
+**AI response:** changed `kMaxOffset` to 0.0001 and `kSpread` to 0.0003 in `src/sim/quote_generator.cpp`; tightened `ValidPricesAreBasePlusOrMinusOffset` to 0.01%; added `SourcesNeverCrossEachOther` (three sources × 100 000 lines, highest bid below lowest offer per instrument). `DifferentSeedsDifferentStreams` then failed: with the narrower offset each instrument has about 200 bids on the 6-decimal grid, so two seeds shared one line in 200; relaxed it to at most 5 equal lines. All presets (393/393), Clang, format and tidy pass. Re-captured the README demo output from a real run (no crossed line in the book log) and updated design.md §1/§11, requirements §6.4.1/§6.4.6, DD-29, the review log, learnings and the time log. Committed and tagged `submission-final-2`; not pushed, awaiting approval.
+**Outcome:** accepted.
