@@ -21,6 +21,13 @@ add_library(mda_sim STATIC
 )
 target_link_libraries(mda_sim PUBLIC mda_core PRIVATE mda_warnings)
 
+# Thin POSIX TCP helpers and the RAII Fd (requirements §6.5.2). No dependency on the domain.
+add_library(mda_net STATIC
+  net/tcp.cpp
+)
+target_include_directories(mda_net PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(mda_net PRIVATE mda_warnings)
+
 # The threads (requirements §4, §6.3, §6.4): only this area combines threads, queues and the core.
 add_library(mda_engine STATIC
   engine/aggregator.cpp
