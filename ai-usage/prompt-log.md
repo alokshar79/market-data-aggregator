@@ -894,3 +894,15 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** measured the M12 times up to this approval (AI ~8 min, total 16 min) and added the M12 row and the final total to the time log. Committed `docs: add submission status and link the self-review`, `docs: update learnings and time log for M10 and M12` and `docs(ai-usage): record M10 and M12`, and tagged `m10` on the last one. Not pushed: the push comes with `submission-final` after the transcript export.
 **Outcome:** accepted.
+
+### #115 — 2026-12-15 — Session-10 transcript exported
+> exported into ai-usage/transcripts/session-10.txt
+
+**AI response:** checked `session-10.txt` (822 lines). One home-directory path (an IDE notice) was replaced with `<repo>/`. No email addresses other than the commit trailer's `noreply` address, no account or organization ids, user names, session ids or temporary paths. All seven prompts in it (#108–#114) are in this log; this prompt came after the export, so only this log records it. Asked for approval to commit the transcript, tag `submission-final` and push `main` with the `m10` and `submission-final` tags.
+**Outcome:** accepted (#116).
+
+### #116 — 2026-12-15 — Commit the transcript, tag submission-final and push
+> yes commit, tag submission-final and push.
+
+**AI response:** committed `ai-usage/transcripts/session-10.txt` (one local path replaced) with prompt-log entries #115 and #116, tagged that commit `submission-final`, and pushed `main` with the `m10` and `submission-final` tags. This exchange came after the export, so only this log records it.
+**Outcome:** accepted. This is the last prompt of session 10.

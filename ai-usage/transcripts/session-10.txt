@@ -1,0 +1,823 @@
+
+❯ <ide_opened_file>The user opened the file
+  <repo>/ai-usage/transcripts/session-09b.txt
+  in the IDE. This may or may not be related to the current
+  task.</ide_opened_file>
+
+❯ We're starting session 10. Read CLAUDE.md (and docs/learnings.md), then
+  docs/roadmap.md, docs/design.md and docs/requirements.md. Check git log
+  --oneline and git tag to confirm M0–M9 are done. Check the last entry in
+  ai-usage/prompt-log.md and log this prompt as the next number. Measure AI
+  time and total time for M10 as CLAUDE.md describes (DD-19).
+
+  Start M10 (self-review) as described in roadmap §3. The brief
+  (assignment-doc/Home_Assessment.pdf, §9–§10) says the interview includes a
+  peer-review exercise: assess changes as if another engineer wrote them,
+  separate blocking from non-blocking issues, and decide whether to approve.
+  Review this codebase the same way.
+
+  Working style (same as M9):
+  - First, a review plan only: what you will check, which tools you will run,
+  and ALL open questions in one batch, each with your recommendation as the
+  default. Wait for my approval before running anything that changes files.
+  - Then report findings before fixing anything. For each finding give:
+  file:line, what is wrong, a concrete failure scenario, whether it is blocking
+  or non-blocking, and the fix you recommend. Also list the findings you
+  checked and rejected, with the reason.
+  - Fix only what I approve. Every behaviour fix comes with a test that fails
+  without it (show that it fails). No refactoring for taste.
+
+  Scope:
+  - /code-review at medium effort over the whole codebase, not just a diff.
+  - clang-tidy on every .cpp file. debug, asan and tsan presets, and the Clang
+  build. Repeat the threaded tests under tsan (e.g. --repeat until-fail:20).
+  - A fresh read of the concurrency code: bounded_mpsc_queue.hpp,
+  spsc_ring.hpp, aggregator.cpp, publisher.cpp, feed_handler.cpp,
+  application.cpp, apps/mda_aggregator.cpp. Check memory orders, wake-ups,
+  shutdown paths and what happens when an exception is thrown.
+  - Latency: write NO code to reduce it. Instead, review the end-to-end path
+  and raise every point that would improve latency: the 1 ms publisher poll and
+  the eventfd wake-up (design.md §5, DD-26), the aggregator's 1 ms flush
+  timeout, allocations on the hot path (string ids, BBO formatting), the
+  per-subscriber send and client scan, the mutex on ingest, and anything else
+  you find. For each point give: the cause in the code (file:line), the
+  expected gain, the cost or risk, and whether it needs a measurement first.
+  Document them in a new design.md section, "Latency improvements (not
+  implemented)", linked from §5 and §12. NFR-5 stays unmeasured and is
+  documented as such.
+  - Open items from M9:
+    - requirements §6 says a lock-free MPSC is a "drop-in". design.md says it
+  is not.
+    - requirements §11 says the aggregator "wakes on a timer" for expiry. It
+  doesn't today.
+    - The two unexplained intermittent failures in the M8 mutation runs
+  (requirements §6.6.5).
+    - The uncaught closed()-after-drain race (§6.5.6).
+
+  Records: the review-log M10 section lists every finding as accepted, rejected
+  or deferred, with reasons. It is interview material, so record the
+  rejections as carefully as the fixes. Record the latency points as a design
+  decision (DD-n) with your recommendation per point. Update docs/learnings.md
+  before the docs(ai-usage) commit.
+
+  Review focus: I will read the findings as an interviewer would. Flag anything
+  you are unsure about, and don't inflate nits into blockers.
+
+● I'll start by reading the project docs and checking the history.
+
+  Searched for 1 pattern, read 4 files, ran 2 shell commands (ctrl+o to expand)
+
+● Reading the docs before drafting the review plan. Nothing has been changed
+  yet.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the concurrency code, so the plan's questions are grounded.
+
+  Read 4 files (ctrl+o to expand)
+
+● Logging this prompt as #108 now (you asked for it explicitly), and getting the
+  start timestamp for M10.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● M10 started at 19:46:19 UTC. Appending the prompt to the log.
+
+● Update(ai-usage/prompt-log.md)
+  ⎿  Added 30 lines
+      830 
+      831  **AI response:** committed `ai-usage/transcripts/session-09b.t
+           xt` (one local path replaced, no other personal data) with pro
+           mpt-log entries #106 and #107, and pushed `main`. This exchang
+           e came after the export, so only this log records it.
+      832  **Outcome:** accepted. This is the last prompt of session 9.
+      833 +                                                              
+      834 +## Session 10                                                 
+      835 +                                                              
+      836 +### #108 — 2026-12-15 — Start M10 (self-review): review plan f
+          +irst                                                          
+      837 +> We're starting session 10. Read CLAUDE.md (and docs/learning
+          +s.md), then docs/roadmap.md, docs/design.md and docs/requireme
+          +nts.md. Check `git log --oneline` and `git tag` to confirm M0–
+          +M9 are done. Check the last entry in ai-usage/prompt-log.md an
+          +d log this prompt as the next number. Measure AI time and tota
+          +l time for M10 as CLAUDE.md describes (DD-19).                
+      838 +>                                                             
+      839 +> Start M10 (self-review) as described in roadmap §3. The brie
+          +f (assignment-doc/Home_Assessment.pdf, §9–§10) says the interv
+          +iew includes a peer-review exercise: assess changes as if anot
+          +her engineer wrote them, separate blocking from non-blocking i
+          +ssues, and decide whether to approve. Review this codebase the
+          + same way.                                                    
+      840 +>                                                             
+      841 +> Working style (same as M9):                                 
+      842 +> - First, a review plan only: what you will check, which tool
+          +s you will run, and ALL open questions in one batch, each with
+          + your recommendation as the default. Wait for my approval befo
+          +re running anything that changes files.                       
+      843 +> - Then report findings before fixing anything. For each find
+          +ing give: file:line, what is wrong, a concrete failure scenari
+          +o, whether it is blocking or non-blocking, and the fix you rec
+          +ommend. Also list the findings you checked and rejected, with 
+          +the reason.                                                   
+      844 +> - Fix only what I approve. Every behaviour fix comes with a 
+          +test that fails without it (show that it fails). No refactorin
+          +g for taste.                                                  
+      845 +>                                                             
+      846 +> Scope:                                                      
+      847 +> - /code-review at medium effort over the whole codebase, not
+          + just a diff.                                                 
+      848 +> - clang-tidy on every .cpp file. debug, asan and tsan preset
+          +s, and the Clang build. Repeat the threaded tests under tsan (
+          +e.g. --repeat until-fail:20).                                 
+      849 +> - A fresh read of the concurrency code: bounded_mpsc_queue.h
+          +pp, spsc_ring.hpp, aggregator.cpp, publisher.cpp, feed_handler
+          +.cpp, application.cpp, apps/mda_aggregator.cpp. Check memory o
+          +rders, wake-ups, shutdown paths and what happens when an excep
+          +tion is thrown.                                               
+      850 +> - Latency: write NO code to reduce it. Instead, review the e
+          +nd-to-end path and raise every point that would improve latenc
+          +y: the 1 ms publisher poll and the eventfd wake-up (design.md 
+          +§5, DD-26), the aggregator's 1 ms flush timeout, allocations o
+          +n the hot path (string ids, BBO formatting), the per-subscribe
+          +r send and client scan, the mutex on ingest, and anything else
+          + you find. For each point give: the cause in the code (file:li
+          +ne), the expected gain, the cost or risk, and whether it needs
+          + a measurement first. Document them in a new design.md section
+          +, "Latency improvements (not implemented)", linked from §5 and
+          + §12. NFR-5 stays unmeasured and is documented as such.       
+      851 +> - Open items from M9:                                       
+      852 +>   - requirements §6 says a lock-free MPSC is a "drop-in". de
+          +sign.md says it is not.                                       
+      853 +>   - requirements §11 says the aggregator "wakes on a timer" 
+          +for expiry. It doesn't today.                                 
+      854 +>   - The two unexplained intermittent failures in the M8 muta
+          +tion runs (requirements §6.6.5).                              
+      855 +>   - The uncaught `closed()`-after-drain race (§6.5.6).      
+      856 +>                                                             
+      857 +> Records: the review-log M10 section lists every finding as a
+          +ccepted, rejected or deferred, with reasons. It is interview m
+          +aterial, so record the rejections as carefully as the fixes. R
+          +ecord the latency points as a design decision (DD-n) with your
+          + recommendation per point. Update docs/learnings.md before the
+          + docs(ai-usage) commit.                                       
+      858 +>                                                             
+      859 +> Review focus: I will read the findings as an interviewer wou
+          +ld. Flag anything you are unsure about, and don't inflate nits
+          + into blockers.                                               
+      860 +                                                              
+      861 +**AI response:** confirmed M0–M9 are tagged (plus `m8.1`) and 
+          +that #107 was the last entry. Read CLAUDE.md, learnings, roadm
+          +ap, design.md, the requirements sections the review touches, a
+          +nd the concurrency code. Gave a review plan (checks, tools, or
+          +der) and 12 open questions with a recommended default each. Ch
+          +anged no file except this log. M10 start: 19:46:19 UTC.       
+      862 +**Outcome:** pending.                                         
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The log has no per-session headers, so I'll drop the one I added to keep its
+  format consistent.
+
+● Update(ai-usage/prompt-log.md)
+  ⎿  Removed 2 lines
+      831  **AI response:** committed `ai-usage/transcripts/session-09b.t
+           xt` (one local path replaced, no other personal data) with pro
+           mpt-log entries #106 and #107, and pushed `main`. This exchang
+           e came after the export, so only this log records it.
+      832  **Outcome:** accepted. This is the last prompt of session 9.
+      833 
+      834 -## Session 10                                                 
+      835 -                                                              
+      834  ### #108 — 2026-12-15 — Start M10 (self-review): review plan f
+           irst
+      835  > We're starting session 10. Read CLAUDE.md (and docs/learning
+           s.md), then docs/roadmap.md, docs/design.md and docs/requireme
+           nts.md. Check `git log --oneline` and `git tag` to confirm M0–
+           M9 are done. Check the last entry in ai-usage/prompt-log.md an
+           d log this prompt as the next number. Measure AI time and tota
+           l time for M10 as CLAUDE.md describes (DD-19).
+      836  >
+
+● Plan below. So far I've only read files; the one file I changed is the prompt
+  log (entry #108, which you asked for).
+
+  M10 review plan
+
+  Baseline confirmed: tags m0–m9 plus m8.1 exist, and the working tree is clean.
+  #107 was the last log entry. M10 started at 19:46:19 UTC (taken from the
+  session file).
+
+  Phase A: review, read-only apart from build outputs under build/
+
+  1. Baseline gates: the debug, release, asan and tsan presets, the Clang build,
+     clang-format --dry-run --Werror, and clang-tidy -p build/debug on every
+     .cpp (in src, apps and tests), run in the background.
+  2. /code-review medium over the whole tree (include, src, apps, tests, CMake),
+     not a diff.
+  3. A fresh read of the concurrency code (the 7 files you listed), against one
+     checklist:
+     - memory orders and what each acquire/release pairs with
+     - lost or missed wake-ups and notify placement
+     - every shutdown path: order, idempotence, stop() before start()
+     - exception paths: a constructor throws, start() throws partway, a thread
+       body throws, join throws inside stop()/destructors
+     - fd and thread leaks, and the signal mask
+  4. tsan repeats: ctest --preset tsan --repeat until-fail:20 (see Q5).
+  5. The intermittent M8 failures (see Q6).
+  6. The latency walk: follow one tick from FeedHandler::handle_line to
+     send_line, noting every wait, lock, allocation, copy and syscall with its
+     file:line.
+  7. The two wording items: requirements §6 "drop-in" and §11 "wakes on a
+     timer".
+
+  Phase B: findings report, no fixes yet
+
+  For each finding: file:line, what is wrong, a concrete failure scenario,
+  blocking or non-blocking, and the fix I recommend. A separate list will cover
+  what I checked and rejected, with the reason. It ends with an overall verdict.
+
+  Phase C: only after your approval
+
+  - The approved fixes, each with a test that fails without the fix. I'll show
+    that output.
+  - design.md §13, the requirements wording, the DD entry, the review log,
+    learnings and the time log.
+  - Commits, then a tag if you approve it.
+
+  I already have a few leads from the reading. These are not yet verified, so
+  treat them as hypotheses:
+  - accept_new stops silently when accept4 fails. On EMFILE the listener stays
+    readable, so the loop would spin.
+  - An exception from join() inside Application::stop() is not handled.
+  - A persistent poll error (anything other than EINTR) is ignored.
+
+  Open questions (my recommendation is the default)
+
+  1. Severity. Blocking = incorrect behaviour, lost data, a race or UB, a leak,
+     or a broken FR/NFR or CLAUDE.md rule. Non-blocking = performance,
+     robustness under unlikely conditions, docs, tests, nits. Default: these
+     definitions.
+  2. Verdict. A verdict as on a PR: approve / approve with changes / request
+     changes, with reasons. Default: yes.
+  3. /code-review flags. medium --max-findings all, so that nothing is filtered
+     out before I verify it. Findings in test code count too. Default: yes.
+  4. clang-tidy scope. Every .cpp, including tests and apps, and the release
+     preset added for completeness. Default: yes.
+  5. tsan repeats. The whole tsan suite ×20 if it takes under about 30 minutes.
+     If not, only the threaded suites (queue, engine, e2e) ×20. Default: measure
+     one run, then decide on that rule.
+  6. Intermittent M8 failures. Re-apply the two mutations (aggregator stopped
+     before the feeds; every source on one seed), 20 runs each, this time
+     logging which test failed. Also run the unchanged code 20× with -j12 under
+     load. If nothing reproduces, record "not reproduced in N runs" and change
+     no code. Default: yes.
+  7. The closed()-after-drain race. Two options:
+     - (a) Accept it as a known gap, argued in §6.2.2 and tested at the ring
+       level.
+     - (b) Move the publisher's termination step into a small helper templated
+       on the ring, and test it with a scripted ring that pushes and closes just
+       after reporting empty. That makes the race deterministic, so the
+       mutation gets caught. About 20 lines, done for testability, not taste.
+
+     Default: (b). Tell me if you consider it scope creep for M10.
+  8. The doc wording items. Treat them as non-blocking findings and fix them
+     using the existing "~~old~~ changed in review" convention. Default: yes.
+  9. Where the latency section goes. Append it as design.md §13 rather than
+     inserting it, so existing §n anchors don't move. Link it from §5, §12 and
+     the top table, and shorten §5's "The fix, if latency matters" to a pointer.
+     Record it as DD-27, with one recommendation per point. Default: yes.
+  10. Commits for fixes. One fix: commit per fix, with its test in the same
+      commit. The failing-before output goes in the review log, so main never
+      has a failing commit. Default: yes.
+  11. Mutation checks. No new full mutation run in M10. Each new test is shown
+      failing on the unfixed code, and Q7(b) gets its own mutation re-run.
+      Default: yes.
+
+  If you approve, I'll start Phase A with the background builds and tidy.
+
+  Do you approve this plan, with every question on its default or with the
+  changes you name?
+
+❯ approved, go with all your defaults. do not run tsan 20 times. Just do it 3
+  times. you have already regress it. I want this phase to be medium effort
+  over all. Like finish it in 15 minutes or so. Its just assignment not the
+  code to release in production.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Skill(code-review)
+  ⎿  Done
+
+● Background command "Run release, asan, tsan x3, Clang build and format check"
+  completed (exit code 0)
+
+● Background command "Run clang-tidy on every .cpp file" completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Every gate is clean except one:
+  Signals.ExitsZeroAndPrintsStats/SigintUnderLoad failed once under release.
+  That could be the unexplained intermittent failure. Investigating.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● It passes when run alone, so this is a failure that only shows under load.
+  Here is the test:
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● The test's accepted != 0 check is the likely culprit, since under load SIGINT
+  can arrive before any feed thread pushes a quote and ERR unknown GBPUSD still
+  counts as valid. I'm reproducing that under load to confirm. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That grep matched test names rather than failures, and nothing failed in 6
+  runs. Trying again with the CPUs saturated:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The Sigint and Sigterm failures under CPU load come from the test's
+  precondition: the signal arrives before any feed thread has pushed a quote,
+  while the binary itself behaves correctly. I'm checking the remaining
+  /code-review claims next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Gathering line numbers for the latency points:
+
+  Searched for 2 patterns (ctrl+o to expand)
+
+● I have everything for the report. Updating the log entry for #109 before
+  presenting:
+  Ran 1 shell command (ctrl+o to expand)
+
+● M10 findings report (no fixes yet)
+
+  Gates: debug, release, asan and tsan (×3), the Clang build, clang-format and
+  clang-tidy on every .cpp are all clean, apart from one test failure that
+  turned out to be a test bug (A1). /code-review medium raised 9 findings. My
+  own read of the 7 concurrency files found no defects:
+  - Memory orders: every one pairs correctly.
+  - Wake-ups: no wake-up can be lost. Every producer waiting on a full queue is
+    woken by the next pop from full.
+  - Shutdown and exceptions: every path is idempotent, and if start() throws
+    partway, the member order still stops the threads in the §7 order.
+
+  Verdict: approve with changes. Nothing is blocking. 15 findings: 4 to fix, 3
+  to defer and document, 8 rejected.
+
+  Accept and fix (all non-blocking)
+
+  #: A1
+  Where: process_test.cpp:268-272
+  Problem and failure scenario: Flaky test. Signals.* sends the signal once
+    the publisher has replied, but nothing guarantees that a quote has been
+    accepted by then. counters_balance requires accepted != 0. With all 12
+    CPUs busy, the Sigint, Sigterm and SigintUnderLoad rows failed with every
+    counter at 0 (shown above). It also failed once in the release gate. The
+    binary behaved correctly.
+  Fix: Before signalling, read until a BBO, line arrives (re-sending SNAPSHOT
+    until one does). That proves at least one quote went all the way through.
+  ────────────────────────────────────────
+  #: A2
+  Where: requirements §6 "Why these choices"
+  Problem and failure scenario: It says a lock-free MPSC is a "drop-in";
+    design.md §6 says it is not.
+  Fix: Strike the sentence through and mark the new wording "changed in
+    review": not a drop-in, because it would still need a blocking and wake
+    mechanism.
+  ────────────────────────────────────────
+  #: A3
+  Where: requirements §11
+  Problem and failure scenario: It says the aggregator "wakes on a timer".
+    Today it waits with a timeout only while updates are pending.
+  Fix: Same convention: expiry would need an idle timer.
+  ────────────────────────────────────────
+  #: A4
+  Where: publisher.cpp:65-71
+  Problem and failure scenario: The closed()-after-drain mutation is not
+    caught (§6.5.6).
+  Fix: Your Q7(b) default: a small helper templated on the ring, plus a
+    scripted ring that pushes and closes right after it reports empty. I'll
+    show the mutation being caught. About 10 minutes; say if you'd rather drop
+    it, given the time budget.
+
+  About the M8 intermittent failures: A1 is the likely explanation. Those
+  mutation runs ran the full suites under load, and every Signals row can fail
+  this way. I can't prove it, though, because the M8 script printed only
+  "caught", never which test failed. I'll record it as "probable cause, not
+  proven".
+
+  Defer: list in design §11, no code change
+
+  #: D1
+  Where: publisher.cpp:93
+  Problem and failure scenario: A client that half-closes its connection (nc
+    -N, shutdown(SHUT_WR)) is dropped as soon as recv returns 0, so it never
+    gets its subscription stream.
+  Why defer: The README's interactive nc doesn't half-close. A fix needs
+    separate handling for a client that has stopped sending but still
+    receives, otherwise fully closed clients would leak.
+  ────────────────────────────────────────
+  #: D2
+  Where: publisher.cpp:81-89, :50
+  Problem and failure scenario: If accept4 fails with EMFILE, the listener
+    stays readable, so the publisher loop spins at 100% CPU (the same happens
+    if poll keeps failing). It keeps working, just burning a core.
+  Why defer: Only happens at the fd limit. Localhost only (requirements §12).
+  ────────────────────────────────────────
+  #: D3
+  Where: publisher.cpp:128
+  Problem and failure scenario: Subscriptions per client are unlimited, so one
+    client can grow the publisher's memory without bound.
+  Why defer: No authentication and localhost only (requirements §12).
+
+  Rejected, with reasons
+
+  #: R1
+  Claim: The 1 ms poll breaks NFR-5 (code-review rated it "important")
+  Reason: True, but already documented in design §5 and DD-26. Under your
+    rules it becomes latency point L1, not a defect.
+  ────────────────────────────────────────
+  #: R2
+  Claim: slow_clients also counts clients that have left
+  Reason: Already in design §11. Only one test checks it (slow_clients 0, a
+    client that never subscribes), and that test cannot hit it.
+  ────────────────────────────────────────
+  #: R3
+  Claim: Aggregator::stop spins forever if nothing drains the ring
+  Reason: Documented in design §11. The §7 order prevents it. The tool also
+    gave a wrong line number (428; the file has 74 lines; the loop is at
+    aggregator.cpp:66-70).
+  ────────────────────────────────────────
+  #: R4
+  Claim: --book-log --help prints the usage text
+  Reason: Real but contrived. The usage text is the safe outcome.
+  ────────────────────────────────────────
+  #: R5
+  Claim: --sources SPOOF exits 1, not 2
+  Reason: Deliberate: design §8 lists "a source the generator rejects" as a
+    start-up failure.
+  ────────────────────────────────────────
+  #: R6
+  Claim: A huge timeout overflows now() + timeout
+  Reason: Documented precondition in design §11. Only the engine calls it,
+    with 1 ms or 100 ms.
+  ────────────────────────────────────────
+  #: R7 (mine)
+  Claim: join() throwing inside stop() or a destructor
+  Reason: It throws only for deadlock or an invalid thread, which joinable()
+    rules out.
+  ────────────────────────────────────────
+  #: R8 (mine)
+  Claim: An exception in a thread body calls std::terminate
+  Reason: Deliberate (DD-21 Q8): the books may be half-updated, so failing
+    fast is right.
+
+  Latency points: design §13 and DD-27 (no code)
+
+  #: L1
+  Cause: 1 ms publisher poll; the ring has no fd (publisher.cpp:50)
+  Gain: 0–1 ms per update (about 0.5 ms on average), the largest point
+  Cost or risk: An eventfd write on each empty→non-empty push (one syscall per
+    burst). The "was empty" handshake must not lose a wake-up
+  Measure first?: No
+  Recommendation: Do first
+  ────────────────────────────────────────
+  #: L2
+  Cause: No TCP_NODELAY on accepted sockets (tcp.cpp:56), new in this review
+  Gain: Nagle can hold a BBO line while the previous one is unacknowledged.
+    With the client's delayed ACK, that can be up to about 40 ms
+  Cost or risk: One setsockopt, more small packets
+  Measure first?: No
+  Recommendation: Do, together with L1
+  ────────────────────────────────────────
+  #: L3
+  Cause: 1 ms aggregator flush timeout (aggregator.cpp:51-53)
+  Gain: ≤ 1 ms, only when the ring is full
+  Cost or risk: A "space" signal from the publisher (a reverse wake-up)
+  Measure first?: Yes
+  Recommendation: Leave: a full ring means overload anyway
+  ────────────────────────────────────────
+  #: L4
+  Cause: std::string ids in Quote and BestQuoteUpdate (quote.hpp:10-26), and
+    copies in the pending queue
+  Gain: About 0 today (the demo ids fit the small-string buffer). Allocations
+    for ids over 15 characters
+  Cost or risk: Fixed 32-byte ids or interned instrument indices change APIs
+    everywhere
+  Measure first?: Yes
+  Recommendation: Later
+  ────────────────────────────────────────
+  #: L5
+  Cause: format_bbo and latest_[...] run on every update, even with no
+    subscribers (publisher.cpp:146-148)
+  Gain: Hundreds of ns per update
+  Cost or risk: Format lazily, keeping the cache correct
+  Measure first?: Yes
+  Recommendation: Later
+  ────────────────────────────────────────
+  #: L6
+  Cause: One send per subscriber and a scan of every client per update
+    (publisher.cpp:149-151)
+  Gain: Grows with the number of clients
+  Cost or risk: An instrument → subscribers index; batch each client's lines
+    per drain (writev)
+  Measure first?: Yes, with many clients
+  Recommendation: When client count grows
+  ────────────────────────────────────────
+  #: L7
+  Cause: Mutex on ingest, contended by N feeds
+    (bounded_mpsc_queue.hpp:126-142)
+  Gain: Only under contention
+  Cost or risk: N SPSC rings (one per feed) rather than a lock-free MPSC
+  Measure first?: Yes
+  Recommendation: Measure first
+  ────────────────────────────────────────
+  #: L8
+  Cause: notify_one on every push (:141)
+  Gain: Small (glibc skips the futex call when nobody waits)
+  Cost or risk: Notify only when consumer_waiting_ is set
+  Measure first?: Yes
+  Recommendation: Probably not worth it
+  ────────────────────────────────────────
+  #: L9
+  Cause: Timer slack on the poll wake-up
+  Gain: About 50 µs per wake
+  Cost or risk: prctl(PR_SET_TIMERSLACK)
+  Measure first?: No
+  Recommendation: Only as a stopgap if L1 is not done
+  ────────────────────────────────────────
+  #: L10
+  Cause: Thread placement
+  Gain: Removes scheduler jitter
+  Cost or risk: Pinning and busy-polling burn dedicated cores
+  Measure first?: Yes
+  Recommendation: Production only
+  ────────────────────────────────────────
+  #: L11
+  Cause: Book-log I/O on the aggregator thread
+  Gain: Large when on
+  Cost or risk: It is already off by default
+  Measure first?: —
+  Recommendation: None (debug only)
+  ────────────────────────────────────────
+  #: L12
+  Cause: Two clock reads per line in the feed
+  Gain: About 40 ns
+  Cost or risk: —
+  Measure first?: —
+  Recommendation: None (checked, negligible)
+
+  NFR-5 stays unmeasured and is documented as such.
+
+  If you approve, I'll do A1 to A4 (showing A1 failing on the old test under
+  load and A4's mutation being caught), list D1 to D3 in design §11, write
+  design §13 and DD-27, and then do the records and commits.
+
+  Do you approve fixes A1 to A4, deferring D1 to D3, the rejections R1 to R8,
+  and the latency recommendations?
+
+❯ Is there any blocking issue you found?
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● No. None of the 15 findings is blocking under the definition we agreed
+  (incorrect behaviour, lost data, a race or UB, a leak, or a broken FR/NFR or
+  CLAUDE.md rule). These are the closest calls, and why each falls short:
+
+  - A1, the flaky Signals test: this is the most important finding, but the bug
+    is in the test, not the product. When the signal arrives before any quote
+    has been accepted, the binary still exits 0 and prints counters that are all
+    zero, and that is correct. Only the test's accepted != 0 assumption fails.
+    I'd still fix it first, because a suite that fails under load can hide real
+    failures.
+  - L2, no TCP_NODELAY on client sockets: this can delay a streamed line by tens
+    of milliseconds, which is significant. But NFR-5 is a goal that is
+    "measured if the benchmark extension is done", and no FR depends on it. So
+    it is a latency defect, not a correctness one.
+  - D1, a half-closed client is dropped: a client that does nc -N loses its
+    stream. The protocol never promised support for half-closed connections, and
+    the README demo doesn't use them.
+  - The concurrency code: I found nothing here that I'd call even close to
+    blocking. Memory orders, wake-ups, shutdown order and the exception paths
+    all hold.
+
+  One thing I'm not sure about: I'm treating A1 as the probable cause of the
+  unexplained M8 intermittent failures, but I can't prove it, because that
+  script never recorded which test failed.
+
+  Do you want me to go ahead with fixes A1 to A4, defer D1 to D3, and write the
+  latency section and DD-27 as proposed?
+
+❯ add your analysis as review summary in docs folder. Do not do any code
+  changes now.
+
+● Write(docs/review-summary.md)
+  ⎿  Wrote 98 lines to docs/review-summary.md
+      1 # Self-review summary (M10)
+      2
+      3 This is a review of the whole codebase at tag `m9`, written as a
+        peer review of another engineer's change (brief §9–§10). It cover
+        s what was checked, every finding with its classification and the
+         recommended action, and the latency points. **Status: this is th
+        e review as reported. No fixes have been applied yet.** The decis
+        ions on each finding are recorded in [ai-usage/review-log.md](../
+        ai-usage/review-log.md) (M10) once they are made.
+      4
+     … +94 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Written for: someone reading the repo as an interviewer, who has the code but
+  not this conversation.
+
+  I've written the review summary to docs/review-summary.md. I made no code
+  changes and committed nothing. Besides the new file, the only change is that
+  prompts #108 to #111 are now in ai-usage/prompt-log.md.
+
+  The summary says at the top that this is the review as reported, with no fixes
+  applied. It contains:
+  - Verdict: approve with changes. Nothing is blocking. The severity scale we
+    agreed comes first.
+  - What was checked: every gate and its result. The one failure, a test that
+    failed once under release with -j12, is explained as finding A1, a test bug.
+  - The concurrency read: why the memory orders, wake-ups, shutdown paths and
+    exception paths hold.
+  - The 15 findings: 4 to fix (A1 to A4), 3 to defer (D1 to D3) and 8 rejected
+    (R1 to R8). Each one has its location, what is wrong, a failure scenario and
+    the action I recommend. The rejections get the same detail as the fixes.
+  - The 12 latency points: L1 to L12, each with a recommendation. NFR-5 stays
+    unmeasured.
+  - Open uncertainties:
+    - A1 is only the probable cause of the M8 intermittent failures; I can't
+      prove it.
+    - The 40 ms figure for missing TCP_NODELAY is the usual Linux behaviour; I
+      didn't measure it here.
+    - /code-review cited a line number that doesn't exist.
+
+  Everything is still waiting on your decision: fixes A1 to A4, the D1 to D3
+  entries in design §11, the latency section, DD-27, and the records and
+  commits.
+
+  Do you want me to commit the review summary and these prompt-log entries now,
+  or wait until the fixes are decided?
+
+❯ commit the review summary and prompt log, then push.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I committed the review summary and the prompt log and pushed main. The working
+  tree is clean.
+
+  - 8ebc543 docs: add the M10 self-review summary
+  - 02cd1b0 docs(ai-usage): log prompts #108-#112 (this request is logged as
+    #112)
+
+  I haven't tagged anything, because M10 isn't finished. Still waiting on your
+  decision:
+  - fixes A1 to A4
+  - the D1 to D3 entries in design §11
+  - the latency section and DD-27
+  - the review-log M10 section, the learnings, and the time-log row
+
+  Should I go ahead with A1 to A4 and the documentation as proposed, or do you
+  want to change any of them first?
+
+❯ Do not do any code changes as review summary is added. Lets do M12 in this
+  session itself.
+
+● Understood: no code changes, and the review summary is M10's deliverable.
+  Logging this prompt, then reading the brief's submission requirements for M12.
+
+  Read 1 file, ran 2 shell commands (ctrl+o to expand)
+
+● The brief's checklist is covered: core requirements are met or listed with
+  next steps, along with a time breakdown and a final submission commit. I'm
+  starting the clean-clone check in the background while I write the documents.
+  · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now measuring M10's times from the session file.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● M10 measured: AI time 8.6 min (turns #108–#112), total 28 min 39 s (19:46:19 →
+  20:14:58, the commit approval). Writing the M10 close-out records.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the learnings, the time log, the roadmap, the README and the review
+  summary's status line.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now the roadmap, the learnings, and the M10 and M11 time-log rows.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The "limitations list" learning landed under Architecture, but it belongs
+  under Tooling and process. Moving it:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Learnings are in place. Running a quick link and anchor check on the changed
+  documents:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All links and anchors resolve. Updating prompt-log #113 while the clean-clone
+  build finishes:
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● The clean-clone check is still running the Clang build, and its tail -2 cut
+  off the pass/fail line. I'll re-check the result when it finishes.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Background command "Clean clone, then build and test debug, tsan and Clang"
+  completed (exit code 0)
+
+● Written for: the interview panel. The README's new "Submission status" section
+  is the part they'll read first.
+
+  M12 is ready to commit. I made no code changes. Nothing is committed or tagged
+  yet.
+
+  Clean clone: a fresh git clone builds and passes all 392 tests under both
+  debug and tsan, and the Clang build succeeds.
+
+  M10 close-out, in the records:
+  - Review log: a new M10 section lists all 15 findings with their decisions. A1
+    to A4 are deferred by your "no code changes" decision (#113), D1 to D3 are
+    deferred, and R1 to R8 are rejected, each with its reason.
+  - DD-27: the plan's questions, your decisions, and the 12 latency points with
+    a recommendation for each.
+  - DD-28: M11 skipped, quoting your decision in #113.
+  - Learnings: three new M10 entries (reproducing a flaky test under CPU load,
+    checking AI review findings against the code, checking the documented
+    limitations before classifying a finding).
+  - Time log: M10 took about 9 min of AI time and 29 min in total. M11 is marked
+    skipped.
+
+  M12 documents (the brief's §8 and §11 ask for these):
+  - README "Submission status": all core requirements are met. It lists the
+    optional extensions done and not done, the known issues from the review
+    (including the flaky Signals test, which can fail on a loaded machine), the
+    next steps in order, a pointer to the time breakdown, and names the
+    submission-final tag as the final commit.
+  - design.md: §5, §11 and §12 now point to docs/review-summary.md. One addition
+    there: client sockets don't set TCP_NODELAY.
+  - Roadmap: M10 records that no fixes were applied, and M11 is struck through
+    as skipped.
+  - Every link and anchor in the changed documents resolves.
+
+  Proposed order to finish:
+  1. Three commits:
+     - docs: add submission status and link the self-review (README, design.md,
+       review-summary.md, roadmap)
+     - docs: update learnings and time log for M10 and M12, which adds the M12
+       time-log row up to your approval
+     - docs(ai-usage): record M10 and M12
+  2. Tag m10 on the AI-usage commit.
+  3. You run /export to ai-usage/transcripts/session-10.txt. I check it for
+     personal data and that all of its prompts are in the log, then commit it.
+  4. Tag submission-final on that transcript commit, push main and both tags,
+     and give you the final commit hash to send to your recruitment contact.
+
+  Shall I make the three commits and tag m10 now, and after your transcript
+  export tag submission-final and push?
+
+❯ yes commit and tag m10
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● M12's first turn ran 20:17:40 → 20:25:36 (7.9 min). Up to this approval at
+  20:34:07, M12's total is 16 min 27 s. Adding the M12 row and updating the
+  total:
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+● I made the three commits and tagged m10 on the last one. Nothing is pushed
+  yet. The working tree is clean.
+
+  - 003f439 docs: add submission status and link the self-review
+  - 31ed60c docs: update learnings and time log for M10 and M12
+  - 620f111 docs(ai-usage): record M10 and M12 (tagged m10)
+
+  The time log now has the M12 row: about 8 min of AI time and 16 min in total,
+  measured up to your approval. The overall total is about 37.1 h of wall clock,
+  or about 24.2 h without M7's overnight break. This request is logged as #114.
+
+  What's left for M12:
+  1. You run /export and save to ai-usage/transcripts/session-10.txt.
+  2. I check it for personal data and confirm that every prompt in it is in the
+     log, then commit it.
+  3. I tag submission-final on that commit, push main with the m10 and
+     submission-final tags, and give you the final commit hash to send to your
+     recruitment contact.
+
+  Tell me once the export is saved.
