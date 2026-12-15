@@ -28,10 +28,11 @@ add_library(mda_net STATIC
 target_include_directories(mda_net PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(mda_net PRIVATE mda_warnings)
 
-# The threads (requirements §4, §6.3, §6.4): only this area combines threads, queues and the core.
+# The threads (requirements §4, §6.3 to §6.5): only this area combines threads, queues and the core.
 add_library(mda_engine STATIC
   engine/aggregator.cpp
   engine/feed_handler.cpp
+  engine/publisher.cpp
 )
-target_link_libraries(mda_engine PUBLIC mda_core mda_queue mda_sim Threads::Threads
+target_link_libraries(mda_engine PUBLIC mda_core mda_queue mda_sim mda_net Threads::Threads
                       PRIVATE mda_warnings)

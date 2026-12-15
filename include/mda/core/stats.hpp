@@ -46,9 +46,11 @@ struct Stats {
     Counter conflated;    ///< Replaced a pending update (§6.1 rule 5).
   } aggregation;
 
-  /// Written by the publisher (M7).
+  /// Written by the publisher thread only (M7, requirements §6.5.3).
   struct alignas(64) Publication {
-    Counter clients; ///< Client connections accepted.
+    Counter clients;      ///< Client connections accepted.
+    Counter slow_clients; ///< Disconnected because a line could not be sent at once (FR-11).
+    Counter received;     ///< Updates popped from the publish ring.
   } publication;
 };
 
