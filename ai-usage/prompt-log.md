@@ -800,3 +800,15 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** committed `ai-usage/transcripts/session-09.txt` (no personal data found) with prompt-log entries #101 and #102, and pushed `main`. This exchange came after the export, so only this log records it.
 **Outcome:** accepted. This is the last prompt of session 9.
+
+### #103 — 2026-12-15 — Prompt for M10
+> give me prompt for M10
+
+**AI response:** gave a starter prompt for M10 (self-review) in the same working style as M8 and M9: a review plan and all open questions in one batch first; `/code-review` over the whole codebase, clang-tidy, all presets and a fresh read of the concurrency code; every finding classified as blocking or non-blocking, with accepted and rejected findings recorded in the review log; fixes only after approval, each with a test that fails without it. It also lists the open items from M9 (the requirements §6 "drop-in" and §11 "wakes on a timer" wording, the two intermittent M8 mutation-run failures, the uncaught `closed()`-after-drain race). Committed on request (#104) rather than with M10's AI-usage commit.
+**Outcome:** answered; revised in #104.
+
+### #104 — 2026-12-15 — Commit prompt #103 and push; decisions for the M10 prompt
+> commit prompt #103 and push. Use Review effort medium. Lets not write any new code to reduce the latency. Lets raise the points to improve the latency. document them in a section in design.md
+
+**AI response:** read the three decisions as changes to the M10 starter prompt: `/code-review` at medium effort; no code to reduce latency; the review raises latency improvements and documents them in a dedicated design.md section (which takes in the `eventfd` suggestion of DD-26 and §5). Committed prompt-log entries #103 and #104 and pushed `main`, then gave the revised M10 prompt without the "Entry #103 is uncommitted" sentence, which is no longer true.
+**Outcome:** accepted.
