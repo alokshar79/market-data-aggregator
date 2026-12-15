@@ -1,0 +1,1212 @@
+
+❯ <ide_opened_file>The user opened the file
+  <repo>/ai-usage/transcripts/session-07.txt
+  in the IDE. This may or may not be related to the current
+  task.</ide_opened_file>
+
+❯ We're starting session 8. Read CLAUDE.md (and docs/learnings.md), then
+  docs/roadmap.md and docs/requirements.md. Check git log --oneline and git tag
+  to confirm M0–M7 are done. Check the last entry in ai-usage/prompt-log.md:
+  log this prompt as the next number. Entry #81 is uncommitted: include it in
+  the M8 docs(ai-usage) commit. Measure AI time and total time for M8 as
+  CLAUDE.md describes (DD-19).
+
+  Start M8 (application wiring and shutdown) as described in roadmap §3 and
+  requirements §2.5 (FR-13 to FR-15), §4, §7 and §10. Every component exists:
+  FeedHandler (M6), Aggregator (M5), Publisher (M7), the two queues (M4) and
+  Stats.
+
+  Working style for this milestone (to go faster):
+  - Simplest version first. No new machinery unless a requirement needs it.
+  - Design in docs/requirements.md as a short §6.6: interfaces, which area each
+  class lives in, pseudocode for main and the shutdown order, and the named
+  test list. No long correctness arguments; one line per risk.
+  - Ask ALL open questions in one batch, each with your recommendation as the
+  default. I will accept or override them together.
+  - Wait for my approval of the design before writing code.
+
+  Scope:
+  - CLI parsing and validation in core (pure, table-tested): --sources,
+  --instruments, --invalid-ratio, --seed, --rate, --listen, --ingest-capacity,
+  --publish-capacity, plus anything a test needs (e.g. max lines per source).
+  Bad configuration fails fast with a message and a non-zero exit code (FR-15).
+  - Application in engine: owns the queues, Stats and every component; starts
+  them downstream first; blocks SIGINT/SIGTERM before any thread starts and
+  waits with sigwait in main; runs the §7 order (request_stop on every feed
+  handler, join them, aggregator stop, publisher stop); prints the final stats
+  (FR-13) and returns 0 (FR-14).
+  - apps/mda_aggregator.cpp becomes a thin main.
+
+  Tests (named rows where it fits; no sleeps for correctness; tsan must pass;
+  run a mutation check before declaring the tests done):
+  - CLI table: every option, defaults, every rejection.
+  - End-to-end in the test process: Application on port 0 with a fixed seed and
+  a line limit per source; a TCP subscriber; after shutdown, the subscriber's
+  last BBO per instrument equals the final view, received == published, every
+  accepted quote was processed, and emitted == published + conflated.
+  - Process test: run the mda_aggregator binary, send SIGINT, expect exit code
+  0 and the stats printout; a bad option gives a non-zero exit code.
+  - Then show me a manual demo: the app with --rate, and two nc clients
+  (SNAPSHOT and SUBSCRIBE).
+
+  Review focus: I will review the signal handling and the shutdown order in
+  depth; the CLI parser and printing I will check through the tests.
+
+● I'll start by reading the project docs and checking the repo state.
+
+  Searched for 1 pattern, listed 1 directory, ran 7 shell commands (ctrl+o to expand)
+
+● Reading done; M0–M7 are tagged. Now checking how QuoteBook builds an update,
+  since the end-to-end test needs the final view from it.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I have what I need. Writing the §6.6 design into requirements and logging this
+  prompt as #82.
+
+  Made 1 scratchpad edit +143, ran 3 shell commands (ctrl+o to expand)
+
+● Design is in place. Now logging prompt #82 and a draft DD-24.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've confirmed M0–M7 are done and tagged, and #81 is the last log entry, still
+  uncommitted. The M8 design is written as a draft in requirements.md §6.6.
+  This prompt is logged as #82, and I added a draft DD-24 with the open
+  questions. I haven't written any code.
+
+  Design in brief
+  - core: parse_args turns the command line into an AppConfig or an error
+    message, with no I/O. format_stats(const Stats&) returns the stats printout
+    as text. A new QuoteBook::current() returns the last update emitted for an
+    instrument, so a test can compare it with what a subscriber received.
+  - engine: Application owns the queues, Stats, the publisher, the aggregator
+    and the feed handlers. Its members are declared in construction order, so if
+    a constructor or start() throws, the destructors still run in the §7 order.
+    - start() starts the publisher, then the aggregator, then the feed handlers.
+    - stop() calls request_stop() on every feed handler, then joins them, then
+      stops the aggregator, then the publisher.
+  - main:
+    a. Parse the options.
+    b. Block SIGINT and SIGTERM, before any thread exists.
+    c. Build and start the Application, then print a "listening on
+       127.0.0.1:PORT" line so a test knows it is ready.
+    d. Wait in sigwait.
+    e. Stop, print the stats, return 0.
+  - Each risk has one line in §6.6.2: a signal arriving before the mask, a
+    signal reaching another thread, a second Ctrl-C during shutdown, a throw
+    after some threads have started, SIGPIPE, and lost quotes.
+
+  Open questions (my recommendation is the default for each)
+  1. Where the signal code lives: in main (about 10 lines), not a separate class
+     that blocks and restores the mask.
+  2. --listen 0: allowed. The system picks a free port and the "listening" line
+     prints it. The process test needs this.
+  3. How a test reads the final view: through QuoteBook::current() and
+     Application::books() after stop(). Sending SNAPSHOT before stopping would
+     race with the feeds.
+  4. Option syntax: --name value only. Each option may appear once. Unknown
+     options are errors. Lists are comma-separated, with no empty or duplicate
+     items, and ids must pass V-2.
+  5. Required options: --sources and --instruments. Everything else defaults as
+     in §10, plus --max-lines 0 (no limit).
+  6. Exit codes: 0 after a clean shutdown or --help. 2 for a bad command line,
+     with the usage text. 1 for a start-up failure (port busy, or a source id
+     the generator rejects, such as SPOOF).
+  7. Stats output: one name value line per counter on stdout. Messages go to
+     stderr.
+  8. When every feed reaches --max-lines before a signal: keep running and
+     serving clients until SIGINT or SIGTERM.
+
+  Tests (all named rows, in §6.6.4)
+  - Command line: a table with one accepting row per option and about 25
+    rejecting rows, plus a test of the stats printout. Every existing M3
+    scenario row will also check current().
+  - End to end in the test process: three rows, Default, TinyQueues (forces
+    backpressure and conflation) and Paced. Each checks the subscriber's last
+    line per instrument against the final view, plus the counter checks you
+    listed, no slow-client drops, and that the client sees the connection close.
+  - Application: stopping before the feeds finish, stopping twice or without
+    starting, a busy port, and a SPOOF source.
+  - Process tests: a new mda_e2e_tests executable runs the real binary. SIGINT
+    and SIGTERM must give exit code 0 and the stats printout; a bad command line
+    gives exit code 2; a busy port gives exit code 1.
+  - Mutation check: ten mutations are planned. I expect one of them, blocking
+    the signals after start() instead of before, to be caught only sometimes,
+    because it depends on timing. I'll report how often it is caught.
+
+  Do you approve the §6.6 design and questions 1–8 as recommended, so I can
+  implement M8?
+
+❯ Approve the design with all recommendations, go ahead and implement M8
+
+● Approved. Updating the records first, then implementing.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Now the code. First QuoteBook::current():
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the scenario checker gets a current() check on every step:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now the CLI parser in core:
+
+● Write(include/mda/core/cli.hpp)
+  ⎿  Wrote 41 lines to include/mda/core/cli.hpp
+       1 #pragma once
+       2
+       3 #include <cstddef>
+       4 #include <cstdint>
+       5 #include <optional>
+       6 #include <string>
+       7 #include <string_view>
+       8 #include <vector>
+       9
+      10 namespace mda {
+     … +31 lines (ctrl+o to expand)
+
+● Write(src/core/cli.cpp)
+  ⎿  Wrote 153 lines to src/core/cli.cpp
+       1 #include "mda/core/cli.hpp"
+       2
+       3 #include "mda/core/parser.hpp"
+       4 #include "mda/core/validation.hpp"
+       5
+       6 #include <algorithm>
+       7 #include <charconv>
+       8 #include <limits>
+       9 #include <set>
+      10 #include <system_error>
+     … +143 lines (ctrl+o to expand)
+
+● The void(...) ternaries are hard to read; replacing them with one helper:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now format_stats:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now Application in engine:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the thin main:
+
+● Write(apps/mda_aggregator.cpp)
+  ⎿  Added 59 lines, removed 5 lines
+       1 -// Placeholder: wired up in M8 (see docs/roadmap.md).          
+       2 -#include "mda/version.hpp"                                     
+       1 +// The market data aggregator process (requirements §6.6.2): pa
+         +rse the command line, block the                                
+       2 +// shutdown signals, run the Application until SIGINT or SIGTER
+         +M, then print the final stats.                                 
+       3 +#include "mda/core/cli.hpp"                                    
+       4 +#include "mda/core/stats.hpp"                                  
+       5 +#include "mda/engine/application.hpp"                          
+       6 
+       7 +#include <csignal>                                             
+       8 +#include <exception>                                           
+       9  #include <iostream>
+      10 +#include <pthread.h>                                           
+      11 +#include <string_view>                                         
+      12 +#include <vector>                                              
+      13 
+       6 -int main() {                                                   
+       7 -  std::cout << "mda_aggregator " << mda::version() << " (not im
+         -plemented yet)\n";                                             
+       8 -  return 0;                                                    
+      14 +namespace {                                                    
+      15 +                                                               
+      16 +constexpr int kExitBadCommandLine = 2; // DD-24 Q6             
+      17 +constexpr int kExitStartupFailure = 1;                         
+      18 +                                                               
+      19 +} // namespace                                                 
+      20 +                                                               
+      21 +int main(int argc, char* argv[]) {                             
+      22 +  const std::vector<std::string_view> args(argv + 1, argv + arg
+         +c);                                                            
+      23 +  const mda::CliResult cli = mda::parse_args(args);            
+      24 +  if (cli.help) {                                              
+      25 +    std::cout << mda::usage();                                 
+      26 +    return 0;                                                  
+      27 +  }                                                            
+      28 +  if (!cli.config) {                                           
+      29 +    std::cerr << "mda_aggregator: " << cli.error << '\n' << mda
+         +::usage();                                                     
+      30 +    return kExitBadCommandLine;                                
+      31 +  }                                                            
+      32 +                                                               
+      33 +  // Block SIGINT and SIGTERM before any thread exists: every t
+         +hread inherits the mask, so the                                
+      34 +  // signals stay pending until sigwait below takes them on thi
+         +s thread (§4). No handlers.                                    
+      35 +  sigset_t shutdown_signals;                                   
+      36 +  sigemptyset(&shutdown_signals);                              
+      37 +  sigaddset(&shutdown_signals, SIGINT);                        
+      38 +  sigaddset(&shutdown_signals, SIGTERM);                       
+      39 +  if (const int rc = pthread_sigmask(SIG_BLOCK, &shutdown_signa
+         +ls, nullptr); rc != 0) {                                       
+      40 +    std::cerr << "mda_aggregator: pthread_sigmask failed: " << 
+         +rc << '\n';                                                    
+      41 +    return kExitStartupFailure;                                
+      42 +  }                                                            
+      43 +                                                               
+      44 +  try {                                                        
+      45 +    mda::Application app(*cli.config);                         
+      46 +    app.start();                                               
+      47 +    // The readiness line: after the mask and start(), so a sig
+         +nal from now on is a clean stop.                               
+      48 +    std::cout << "listening on 127.0.0.1:" << app.port() << std
+         +::endl;                                                        
+      49 +                                                               
+      50 +    int signal = 0;                                            
+      51 +    if (const int rc = sigwait(&shutdown_signals, &signal); rc 
+         +!= 0) {                                                        
+      52 +      std::cerr << "mda_aggregator: sigwait failed: " << rc << 
+         +'\n';                                                          
+      53 +      return kExitStartupFailure; // ~Application stops the thr
+         +eads in the §7 order.                                          
+      54 +    }                                                          
+      55 +    std::cerr << "stopping on " << (signal == SIGINT ? "SIGINT"
+         + : "SIGTERM") << '\n';                                         
+      56 +    app.stop();                                                
+      57 +    std::cout << mda::format_stats(app.stats()) << std::flush; 
+      58 +    return 0;                                                  
+      59 +  } catch (const std::exception& e) {                          
+      60 +    std::cerr << "mda_aggregator: " << e.what() << '\n';       
+      61 +    return kExitStartupFailure;                                
+      62 +  }                                                            
+      63  }
+
+● Build wiring, then a first build:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The binary checks out: bad options exit with 2, and SIGINT exits 0 and prints
+  the stats. The process test resets signals itself, so a & job's ignored SIGINT
+  won't affect it; I'm writing the CLI table tests next. · summary
+
+● Write(tests/unit/core/cli_test.cpp)
+  ⎿  Wrote 240 lines to tests/unit/core/cli_test.cpp
+       1 #include "mda/core/cli.hpp"
+       2 #include "mda/core/stats.hpp"
+       3
+       4 #include <cmath>
+       5 #include <functional>
+       6 #include <ostream>
+       7 #include <string>
+       8 #include <string_view>
+       9 #include <utility>
+      10 #include <vector>
+     … +230 lines (ctrl+o to expand)
+
+● Dropping two unused includes, and giving TestClient an eof() accessor so the
+  reader can tell EOF apart from a deadline:
+  Ran 1 shell command (ctrl+o to expand)
+
+● Write(tests/unit/engine/application_test.cpp)
+  ⎿  Wrote 227 lines to tests/unit/engine/application_test.cpp
+       1 // Application tests (requirements §6.6.4): the whole pipeline i
+         n the test process, on port 0.
+       2 #include "mda/core/cli.hpp"
+       3 #include "mda/core/protocol.hpp"
+       4 #include "mda/core/quote_book.hpp"
+       5 #include "mda/core/stats.hpp"
+       6 #include "mda/engine/application.hpp"
+       7 #include "test_client.hpp"
+       8 #include "thread_helpers.hpp"
+       9
+     … +218 lines (ctrl+o to expand)
+
+● Fixing a confusing comment and a missing include, then checking the net
+  helpers the process test will use:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the process test, which runs the real binary:
+
+● Write(tests/e2e/process_test.cpp)
+  ⎿  Wrote 271 lines to tests/e2e/process_test.cpp
+       1 // Process tests (requirements §6.6.4): run the built mda_aggreg
+         ator binary, signal it, and check
+       2 // its exit code and output. MDA_AGGREGATOR_PATH is set by CMake
+         .
+       3 #include "mda/net/fd.hpp"
+       4 #include "mda/net/tcp.hpp"
+       5 #include "test_client.hpp"
+       6
+       7 #include <array>
+       8 #include <cerrno>
+     … +263 lines (ctrl+o to expand)
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Good, the message names the id. Now the CMake wiring for the new test
+  executable:
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● A test bug: format_bbo returns the line with its \n, and the reader strips it.
+  The values match. Fixing the comparison:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 377 tests pass, including 23 new application and process tests run 30
+  times each. Next I'm confirming that the TinyQueues setting actually causes
+  conflation, since the test doesn't check that directly. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Heavy conflation (1195 of 1234 updates). Now the asan, tsan and Clang builds:
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The Clang build and tsan pass, as do 20 tsan repeats of the new tests.
+  Applying clang-format, then running clang-tidy:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Most of the clang-tidy fixes are mechanical, but its De Morgan suggestion for
+  the ratio check would let NaN through, so I'm writing that one as an explicit
+  isnan test. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Moving the bodies of the two complex tests into helpers that return
+  AssertionResult (the M2/M4 pattern):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● clang-tidy passes; next I'm adding a check that parses the stats printout and
+  verifies the counter identities, since the current test only confirms the
+  names appear. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Everything passes. Now the mutation check, with one script that applies each
+  mutation, rebuilds, runs the suites and restores the file:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The results look wrong. Application.StopBeforeFeedsFinish fails under
+  unrelated mutations, such as the CLI capacity check. Before trusting any row
+  I'm checking the baseline:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The baseline passes. I'm re-running one suspicious mutation on its own to see
+  the real failure text:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The mutation script's restore reset file timestamps, so ninja skipped
+  rebuilding and stale mutants stayed in the binaries; the sources are fine. I'm
+  restoring the manual edit, touching the files to force rebuilds, and fixing
+  the script. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Clean again: 377 pass. I'm also making the current-wrong-ts mutation compile
+  (it left an unused variable under -Werror), then re-running the whole set:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The fixed run catches 13 of 18 mutations, and I'm treating three of the five
+  misses as equivalent or low-risk and recording them. The mask-after-start miss
+  is real: a second signal arriving outside sigwait would slip through, so I'll
+  add a test that sends one during a slow shutdown. · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Adding the three tests. First the process tests: a "signal under load" row and
+  a "second signal during shutdown" test.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● My splice removed the two stats helpers, which sat inside the replaced range.
+  Putting them back:
+  Ran 1 shell command (ctrl+o to expand)
+
+● Everything passes (380 tests) and tidy is clean. Re-running the five mutations
+  that survived, five times each so the catch rate is visible:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Three mutations are now caught every time, but two others were caught only
+  once, which points to a flaky test. I'm waiting for the background run to
+  finish so I can find the failing test. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor(wait for the repeated mutation run to finish)
+  ⎿  Monitor started · task bll7xpu7h · timeout 15m
+
+● While the run finishes I'll leave the build alone, since the script mutates
+  and rebuilds the same tree. I'll investigate the flaky test once it's done.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The background wait will notify me when the run completes. Until then I'm not
+  touching the build tree.
+
+● Background command "Repeat the surviving mutations five times" completed (exit
+  code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The sources are restored. Now looking for the flaky test on unmutated code by
+  repeating the M8 suites:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Background command "Wait for the mutation repeats to finish" completed (exit
+  code 0)
+
+● Monitor "wait for the repeated mutation run to finish" stream ended
+
+● Fifteen clean rounds of the M8 suites had no failures, so those occasional
+  catches happened only with a mutation applied. Re-running those two mutations
+  with the failure names shown:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● While that runs, I'll update the docs, which don't touch the build. First the
+  README's run section:
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● The README is updated. I'll write learnings and the review log once the
+  intermittent mutations are explained.
+
+● Background command "Rerun two intermittent mutations with failure names"
+  completed (exit code 0)
+
+  Read 1 file (ctrl+o to expand)
+
+● Neither mutation was caught over four more rounds, so the two earlier catches
+  were likely flaky, and I'm now running both full test binaries 20 times on
+  clean code to capture any failures. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● While that runs, I'm adding this milestone's learnings:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The learnings are added. I'm waiting for the clean-code loop before writing
+  the mutation table, since its result decides how the two intermittent catches
+  are recorded.
+
+● Background command "Repeat both full test binaries on clean code" completed
+  (exit code 0)
+
+  Read 1 file (ctrl+o to expand)
+
+● Both full suites passed 20 clean rounds, and the two intermittent failures
+  didn't reproduce (0 in 4 reruns, 0 in 35 rounds), though the filtered output
+  means I can't name the failing test, so I'm logging it as an open concern. I'm
+  running the full suite 10 more times under tsan for flakiness while I write
+  the records. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now updating §6.6.4 to the tests as built, with the mutation table, and §10
+  for the new option and exit codes:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The requirements are updated. Now the review-log section, following the M7
+  format:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● While the tsan repeats run, I'll do the manual demo. It uses the release
+  build, which is a separate build directory:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● My demo script backgrounded the whole && chain with its &, so D and APP never
+  got set and the script is hung. I'm stopping the app I started by its PID
+  next. · summary
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+● Background command "Run the demo with two nc clients and SIGINT" failed with
+  exit code 1
+
+● pgrep -f also matched the shell wrappers that contain the command text, so
+  that kill went to more PIDs than intended. All of them were processes I
+  started for the demo. Checking what is left:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The app took the SIGINT and stopped cleanly, and nothing is left running.
+  Running the demo again from a proper script file:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The demo checks out across snapshot, unknown instrument, bad command,
+  subscription, and clean SIGINT, though most BBO lines show crossed=1 because
+  the generator draws bids and offers independently, which I'll flag as an open
+  concern outside M8's scope. Running the tsan repeats next. · summary
+
+  Read 1 file (ctrl+o to expand)
+
+● Still running. Meanwhile, the review log and DD-24's implementation notes:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The review log quotes repeat counts that were measured before the last three
+  tests were added. Once the tsan run finishes I'll re-run asan, Clang and the
+  debug repeats on the final code, and correct the counts if they differ.
+
+● Background command "Repeat the full tsan suite ten times" completed (exit code
+  0)
+
+● Full tsan suite: 380 tests, 10 rounds, no failures. Now the final verification
+  on the final code: asan, Clang, the debug repeats of the M8 suites, format
+  and tidy:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All checks now pass on the final code across debug, ASan, Clang, TSan, and
+  format/tidy; I'm updating the review log counts and the #83 entry next.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● M8 is implemented and verified: all 380 tests pass under debug, asan, tsan and
+  Clang, with no warnings, and formatting and clang-tidy are clean. Nothing is
+  committed yet. A mutation run found three real gaps in the tests, now closed,
+  and two intermittent failures I can't explain yet.
+
+  Where to look for your review
+  - Signal handling: apps/mda_aggregator.cpp.
+    - main parses the command line, then blocks SIGINT and SIGTERM before any
+      thread exists.
+    - It builds and starts the Application, prints listening on 127.0.0.1:PORT,
+      and waits in sigwait.
+    - Then it calls stop(), prints the stats, and returns 0.
+    - Exit codes: 2 for a bad command line, 1 for a start-up failure.
+  - Shutdown order:
+    - stop() in src/engine/application.cpp runs the §7 order: signal every feed
+      handler, join them, stop the aggregator, stop the publisher.
+    - The members in application.hpp are declared in construction order. So if a
+      constructor or start() throws, the destructors still stop the feed
+      handlers first.
+
+  Mutation check (18 mutations, table in requirements §6.6.5)
+  - Three real gaps, each closed with a new test that now catches its mutation 5
+    times out of 5:
+    - Blocking the signals after start() was not caught. On Linux the first
+      signal always reaches main while it waits in sigwait, so a test with one
+      signal can't see a wrongly masked worker. The new test sends a second
+      SIGINT during a slow shutdown (--rate 1), and the process must still exit
+      with 0.
+    - Printing the stats before stop() was not caught, because at a quiet moment
+      the counters balance anyway. The new test sends SIGINT while the pipeline
+      is under load (no rate limit, both queues of size 1).
+    - Stopping the publisher before the aggregator is now caught by a stop test
+      with both queues of size 1.
+  - Three ordering mutations can't be caught, because they don't change the
+    outcome: starting the feeds first, skipping the request_stop loop, and
+    stopping the aggregator before joining the feeds. A push into a closed queue
+    fails, the feed handler treats that as a stop, and a quote only counts as
+    accepted once its push succeeds. So no accepted quote can be lost in any
+    order; only stopping the publisher before the aggregator loses data. The §7
+    order is a safety margin, not what keeps quotes safe. This is the main point
+    for your shutdown review.
+  - One gap I accepted: if every source got the same seed, no test would notice.
+    Identical streams are still valid input.
+  - My first mutation run was invalid. The script restored files with their old
+    timestamps, so the build kept earlier mutants in the binaries. I found it,
+    fixed the script and re-ran everything.
+
+  Open concern: in the repeated mutation runs, two mutations made some test fail
+  intermittently: 2 of 10 runs and 1 of 9. The script didn't record which test
+  failed. I haven't reproduced it since: not in 8 targeted reruns, 35 rounds on
+  unchanged code, or 10 full tsan rounds. Some test may still be flaky under
+  load, and I've recorded that rather than explaining it away.
+
+  Demo (release build, --rate 2): one nc client sent SNAPSHOT EURUSD, SNAPSHOT
+  USDJPY and HELLO, and got a BBO line, ERR unknown USDJPY and ERR bad command.
+  A second sent SUBSCRIBE GBPUSD and got OK, the current image, then updates
+  with seq 4 to 10. SIGINT gave exit code 0 and balanced stats. The demo also
+  showed that most books are crossed across sources (crossed=1). That comes from
+  the M6 generator's ±0.1% spread per source; it is valid input but doesn't
+  look like a real market.
+
+  The records are updated: requirements §6.6 and §10, DD-24, the M8 review-log
+  section, eight new learnings, the README run section, and prompt-log entries
+  #82 and #83. Entry #81 is still uncommitted and will go into the AI-usage
+  commit. When you approve, I'll measure M8's times from the session file for
+  the time log.
+
+  Shall I commit M8 in these commits: the design, the core changes, Application
+  and main, the tests, then docs and time log, then the separate docs(ai-usage):
+  record M8 commit, with no tag and no push?
+
+❯ yes commit M8
+
+● I'll log this prompt, measure M8's times from the session file, then commit.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Session timing so far: design ran about 2.8 minutes, implementation about 46
+  minutes (including background test runs), and the commit approval came 2 hours
+  42 minutes after the start. Checking the current time to time the commit turn
+  next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The commit turn will be measured up to the time-log commit. First the prompt
+  log:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the commits. First the design, then core. Only the core lines of
+  src/CMakeLists.txt go into the core commit, so I stage an intermediate version
+  of that file:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now each code commit is built and tested on its own in a temporary worktree:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All three build with no warnings and pass: 309 tests before the test commit,
+  380 after. Now the time log and the docs commit:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've committed M8 as six commits. There's no tag and nothing is pushed, and
+  the working tree is clean.
+
+  ┌─────────┬────────────────────────────────────────────────────────────────┐
+  │ Commit  │                            Content                             │
+  ├─────────┼────────────────────────────────────────────────────────────────┤
+  │ d1ab759 │ docs: the §6.6 design (requirements)                           │
+  ├─────────┼────────────────────────────────────────────────────────────────┤
+  │ 9904266 │ feat(core): CLI parsing, format_stats, QuoteBook::current      │
+  ├─────────┼────────────────────────────────────────────────────────────────┤
+  │ 60a765a │ feat(engine): Application and the new main                     │
+  ├─────────┼────────────────────────────────────────────────────────────────┤
+  │ db5b6a6 │ test: CLI table, end-to-end tests in the test process, process │
+  │         │  tests                                                         │
+  ├─────────┼────────────────────────────────────────────────────────────────┤
+  │ e92cea4 │ docs: learnings, README and time log                           │
+  ├─────────┼────────────────────────────────────────────────────────────────┤
+  │ dee40f0 │ docs(ai-usage): record M8 (prompts #81–#84, DD-24, review log) │
+  └─────────┴────────────────────────────────────────────────────────────────┘
+
+  Each of the three code commits was built and tested on its own in a temporary
+  worktree. All built with no warnings; the first two pass 309 tests, and the
+  test commit passes 380. I found no email addresses or home-directory paths in
+  the committed records.
+
+  Time for M8 (DD-19):
+  - Total: 2 h 43 min wall clock, 14:42:17 → 17:24:58 UTC.
+  - AI time: about 51 min. The design took 2.8 min and the implementation 46.0
+    min, including the background mutation and tsan runs I waited on. The commit
+    turn took 1.8 min, up to the time-log commit.
+
+  The time log and entry #84 say about 52 min, with about 3 min for the commit
+  turn. I wrote those before the commit turn ended, so the true figures are
+  about 51 min and 1.8 min. I can correct both when the session-8 transcript is
+  committed.
+
+  Do you want me to tag m8 and push main with the tag?
+
+❯ yes tag m8 and push
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I've tagged m8 on dee40f0 and pushed main and the tag to GitHub.
+
+  This prompt is logged as #85 but not committed yet; it will go in with the
+  session-8 transcript. The correction to M8's AI time (about 51 min, not about
+  52) can go in that commit too.
+
+  When you're ready, run /export and save the transcript as
+  ai-usage/transcripts/session-08.txt. I'll then check it for personal data and
+  missing prompts before you commit it.
+
+❯ <ide_opened_file>The user opened the file
+  <repo>/ai-usage/transcripts/session-08.txt
+  in the IDE. This may or may not be related to the current
+  task.</ide_opened_file>
+
+❯ exported into ai-usage/transcripts/session-08.txt
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The export has four prompts (#82–#85), and the one personal path is on line 3.
+  Checking for temporary paths as well:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I've checked session-08.txt:
+
+  - Personal data: there was one home-directory path, from an IDE notice on line
+    3, and I replaced it with <repo>/. I found no emails, account or
+    organization ids, user names, session ids or temporary paths.
+  - Prompts: #82 to #85 are all in it. #86, your message about the export, came
+    after it, so only the prompt log records it. That is the same as in
+    session 7.
+  - Time correction: M8's AI time in docs/time-log.md is now about 51 min. The
+    commit turn measured 1.8 min, and the change is noted in the log.
+
+  Uncommitted: the transcript, prompt-log entries #85 and #86, and the time-log
+  correction.
+
+  Do you want me to commit these and push main?
+
+❯ yes commit the transcript and push
+  Ran 1 shell command (ctrl+o to expand)
+
+● I committed the session-8 transcript as 7eb18cc and pushed main; the working
+  tree is clean.
+
+  The commit includes prompt-log entries #85 to #87 and the corrected M8 AI time
+  (about 51 min) in the time log. Like #86, this exchange (#87) happened after
+  the export, so only the prompt log records it.
+
+  M8 is done, and the next milestone is M9: the design documentation and README.
+
+❯ okay before that lets test it. give me commands to test it.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Here are commands for testing it by hand, run from the repository root.
+
+  1. Build and run the automated tests
+  cmake --preset release && cmake --build --preset release
+  ctest --preset debug          # needs the debug build: cmake --preset debug &&
+  cmake --build --preset debug
+  ctest --preset tsan           # same for tsan (build it first the same way)
+
+  2. Start the aggregator (terminal 1)
+  ./build/release/apps/mda_aggregator --sources SRC_A,SRC_B,SRC_C \
+      --instruments EURUSD,GBPUSD,USDJPY --rate 2 --listen 9000
+  It prints listening on 127.0.0.1:9000 once it is ready.
+
+  3. A snapshot client (terminal 2)
+  nc localhost 9000
+  Then type these lines one at a time:
+  SNAPSHOT EURUSD        →
+  BBO,<seq>,EURUSD,<bid>,<bid_src>,<offer>,<offer_src>,<crossed>,<ts_ns>
+  SNAPSHOT XAUUSD        → ERR unknown XAUUSD
+  snapshot EURUSD        → ERR bad command   (commands are case-sensitive)
+  SNAPSHOT EUR/USD       → ERR bad command   (not a valid id)
+
+  4. A subscriber (terminal 3)
+  nc localhost 9000
+  Type SUBSCRIBE GBPUSD. You get OK SUBSCRIBE GBPUSD, the current image, then a
+  new BBO line whenever GBPUSD's best bid or offer changes. seq goes up by 1
+  each time, unless updates were conflated. You can also type SUBSCRIBE USDJPY
+  on the same connection to get both.
+
+  5. Clean shutdown
+
+  Press Ctrl-C in terminal 1. You should see:
+  - stopping on SIGINT on stderr, then the stats.
+  - Both nc clients disconnected.
+  - The exit code, from echo $?: 0.
+
+  In the stats, processed should equal accepted, received should equal
+  published, and emitted should equal published + conflated. To test SIGTERM
+  instead, run kill -TERM <pid> from another terminal.
+
+  6. Failure cases
+  B=./build/release/apps/mda_aggregator
+  $B; echo "exit $?"                                                    #
+  --sources: required, exit 2
+  $B --sources A,A --instruments X; echo "exit $?"                      #
+  duplicate id, exit 2
+  $B --sources A --instruments X --listen 70000; echo "exit $?"         # bad
+  port, exit 2
+  $B --sources A --instruments X --publish-capacity 1000; echo "exit $?" # not a
+  power of two, exit 2
+  $B --help; echo "exit $?"                                             # usage,
+  exit 0
+  $B --sources SPOOF --instruments X; echo "exit $?"                    #
+  rejected source id, exit 1
+  To test a busy port, leave terminal 1's aggregator running on 9000 and start a
+  second one with --listen 9000. It should print an error and exit with 1.
+
+  7. Slow-client cut-off
+
+  Restart without --rate, so the sources run unpaced:
+  ./build/release/apps/mda_aggregator --sources SRC_A,SRC_B --instruments EURUSD
+  --listen 9000
+  Run nc localhost 9000 and type SUBSCRIBE EURUSD. A terminal can't keep up, so
+  the publisher disconnects the client and nc exits. When you press Ctrl-C on
+  the aggregator, the stats show slow_clients 1.
+
+  8. Invalid input and conflation in the stats
+
+  Add --invalid-ratio 0.2 to see the rejected.* counters grow. Add
+  --publish-capacity 1 --ingest-capacity 1 without a rate to get a large
+  conflated count.
+
+  I logged this prompt as #88. Like the earlier post-export entries, it isn't
+  committed yet and will go in with the next milestone's records.
+
+❯ this is what I got. how to explain differnece between accepted/2304  and
+  published/1934 ?
+  accepted 2304
+  rejected.format 7
+  rejected.ids 5
+  rejected.source_mismatch 1
+  rejected.prices 3
+  rejected.crossed 1
+  rejected.timestamp 4
+  processed 2304
+  out_of_order 0
+  emitted 1934
+  published 1934
+  conflated 0
+  clients 4
+  slow_clients 0
+  received 1934
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Nothing was lost. The 370 missing quotes were applied to the books, but they
+  didn't change any instrument's best bid or offer, and only a change produces
+  an update (FR-7).
+
+  Read the stats as a funnel:
+
+  ┌──────────────┬───────┬──────────────────────────────────────────────────┐
+  │    Stage     │ Count │                     Meaning                      │
+  ├──────────────┼───────┼──────────────────────────────────────────────────┤
+  │ Lines        │ 2325  │ 2304 accepted + 21 rejected by V-1 to V-6        │
+  │ generated    │       │                                                  │
+  ├──────────────┼───────┼──────────────────────────────────────────────────┤
+  │ accepted     │ 2304  │ Valid quotes pushed into the ingest queue        │
+  ├──────────────┼───────┼──────────────────────────────────────────────────┤
+  │ processed    │ 2304  │ All of them applied to the books (out_of_order   │
+  │              │       │ 0)                                               │
+  ├──────────────┼───────┼──────────────────────────────────────────────────┤
+  │ emitted      │ 1934  │ Quotes that changed an instrument's best bid or  │
+  │              │       │ offer, by price or by source                     │
+  ├──────────────┼───────┼──────────────────────────────────────────────────┤
+  │ (no update)  │ 370   │ Stored as that source's latest quote, but the    │
+  │              │       │ best bid and offer stayed the same               │
+  ├──────────────┼───────┼──────────────────────────────────────────────────┤
+  │ published    │ 1934  │ All emitted updates went into the publish ring   │
+  │              │       │ (conflated 0)                                    │
+  ├──────────────┼───────┼──────────────────────────────────────────────────┤
+  │ received     │ 1934  │ The publisher got every one of them              │
+  └──────────────┴───────┴──────────────────────────────────────────────────┘
+
+  Example of a quote that emits nothing. Say EURUSD's best bid is 1.0005 from
+  SRC_A and its best offer is 0.9998 from SRC_C. SRC_B now quotes 1.0001 /
+  1.0007. That bid is below 1.0005 and that offer is above 0.9998, so the
+  aggregated view doesn't change. The book stores SRC_B's quote, because it
+  could become the best later if SRC_A or SRC_C moves away, but no BBO line is
+  sent.
+
+  Why 84% of quotes still change the best. With three sources per instrument,
+  the current holder of the best bid or offer sends about a third of the quotes.
+  Its new price almost always differs from its old one, so each of those quotes
+  changes the best. Many quotes from the other sources also beat the current
+  best. That makes changes the common case here; a real market with tighter,
+  steadier quotes would have a much lower share.
+
+  Your counters balance, so this run shut down cleanly:
+  - processed == accepted: every accepted quote was aggregated (FR-14).
+  - emitted == published + conflated, here 1934 + 0: nothing waited in the
+    pending queue. --rate 2 is slow enough that the ring never filled.
+  - received == published: the publisher drained everything before it closed.
+
+  To see conflation make published smaller than emitted, run without --rate and
+  with --publish-capacity 1.
+
+❯ run without --rate and with --publish-capacity 1
+
+  stats:
+  accepted 58469617
+  rejected.format 220795
+  rejected.ids 73957
+  rejected.source_mismatch 73946
+  rejected.prices 74027
+  rejected.crossed 73920
+  rejected.timestamp 73999
+  processed 58469617
+  out_of_order 0
+  emitted 48712518
+  published 85411
+  conflated 48627107
+  clients 2
+  slow_clients 0
+  received 85411
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● This run shows conflation working as designed, and the counters still balance
+  exactly.
+
+  The numbers
+  - emitted = published + conflated: 85,411 + 48,627,107 = 48,712,518. Every
+    update the aggregator computed was either sent or replaced by a newer one
+    for the same instrument.
+  - processed == accepted (58,469,617): every accepted quote was aggregated.
+  - received == published (85,411): the publisher got every update that entered
+    the ring.
+
+  What happened. The ring has one slot, so the aggregator can hand the publisher
+  only one update at a time. It never waits for the slot (NFR-4). Updates that
+  don't fit go into the pending queue, which holds at most one entry per
+  instrument. A newer update for an instrument replaces the waiting one in its
+  existing place in the queue, and that replacement is what conflated counts
+  (§6.1). Only about 1 update in 570 was published, so 99.8% were replaced
+  before the ring had space.
+
+  What a subscriber sees. Clients always get the latest best bid and offer, in
+  order. The seq field jumps instead of going up by 1, for example BBO,1042,...
+  then BBO,1611,.... The jump tells the client that intermediate values were
+  replaced. That is the designed trade-off: freshness over completeness on the
+  output side, and the aggregator never slows down.
+
+  The rejected counts add up to 590,644, about 1.0% of the 59.06 million lines,
+  which matches the default --invalid-ratio 0.01. rejected.format is about three
+  times each of the others because three of the generator's eight fixed invalid
+  lines break V-1 and one breaks each other rule (DD-22).
+
+  This run as a throughput measurement. It shows how fast the ingest side runs
+  unpaced, with three sources feeding one aggregator thread, though I don't know
+  how long you let it run. The publish side, on the other hand, was
+  deliberately starved by the one-slot ring. With the default ring of 16,384,
+  conflated would be small or zero unless the clients or the publisher fell
+  behind.
+
+❯ How we can add visibility that BBO is done correctly. Like a debug log with
+  all bids, all asks and best bid and best ask.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I recommend an optional book log: after every quote the aggregator applies, it
+  writes one line showing every source's bid and ask, the resulting best bid
+  and ask, and whether the best changed. Nothing is written yet; I've logged the
+  options as a draft DD-25.
+
+  Example output (--book-log book.log --rate 2):
+  seq=41 EURUSD changed   by SRC_B | SRC_A 0.999612/1.000521 | SRC_B
+  1.000402/1.000877 | SRC_C 0.999870/1.000233 | best bid 1.000402 SRC_B, best
+  ask 1.000233 SRC_C, crossed
+  seq=41 EURUSD unchanged by SRC_A | SRC_A 0.999540/1.000610 | SRC_B
+  1.000402/1.000877 | SRC_C 0.999870/1.000233 | best bid 1.000402 SRC_B, best
+  ask 1.000233 SRC_C, crossed
+  You can check any line by eye: the best bid is the highest bid in it, and the
+  best ask is the lowest ask. The unchanged lines are the 370 quotes from your
+  first run that didn't produce an update.
+
+  How it would be built
+  - core: a function that formats one book as text, with no I/O. QuoteBook gets
+    a read-only accessor for its per-source quotes.
+  - engine: the aggregator thread writes one line per applied quote, only when
+    --book-log PATH is given.
+  - A test runs the application with the log on, reads every line back, and
+    recomputes the best bid and best ask from the listed quotes. That checks the
+    BBO on every step automatically, not just by eye.
+
+  Trade-off: the log is file I/O on the aggregator thread, which NFR-4 forbids
+  in normal running. So it is off by default and meant for use with --rate.
+  Without a rate it would slow the whole pipeline down.
+
+  Questions (my recommendation is the default for each)
+  1. Where it comes from: the aggregator writes it, because it is the only
+     thread that holds every source's quote. The alternatives are a BOOK
+     <instrument> client command, which would change the protocol and copy whole
+     books to the publisher, or a log of inputs plus an offline replay checker.
+  2. What is logged: every applied quote, marked changed, unchanged or
+     out_of_order, rather than only the quotes that change the best.
+  3. Where it goes: a file given by --book-log PATH, so stdout keeps the stats
+     and stderr the messages.
+  4. When: now, as a small M8 follow-up with its own commits, before M9. The
+     alternative is to defer it to M11 (extensions).
+
+  Do you approve this book log with all four recommendations, so I can implement
+  it?
+
+❯ yes go ahead with your all four recommendations.
+
+● Approved. Recording the decision, then the code.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I'm adding a read-only quotes() to QuoteBook, an optional observer on
+  AggregatorCore that fires once per applied quote, and a format_book helper in
+  core; Aggregator will wire the observer to the --book-log stream that
+  Application opens. · summary
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● I'll add a set_book_log(std::ostream&) method rather than another constructor
+  parameter, so the existing noexcept constructor stays as it is:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● It builds. A quick manual look at the output:
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● timeout sends its signal to its whole process group, which muddied this run.
+  I'll use a plain background process and kill -INT instead:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The log has 30 lines, equal to processed, and 26 changed lines, equal to
+  emitted. Each line can be checked by eye. Now the tests, starting with a
+  format_book table in core:
+
+● Write(tests/unit/core/book_log_test.cpp)
+  ⎿  Wrote 74 lines to tests/unit/core/book_log_test.cpp
+      1 #include "mda/core/book_log.hpp"
+      2 #include "mda/core/quote_book.hpp"
+      3
+      4 #include <cstdint>
+      5 #include <ostream>
+      6 #include <string>
+      7 #include <vector>
+      8
+      9 #include <gtest/gtest.h>
+     … +65 lines (ctrl+o to expand)
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● Now the CLI rows, the application-level check that re-verifies every logged
+  line, and an unwritable-path process test:
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The line itself is correct. The bug is in the test's parser: on a crossed line
+  the ask's source is followed by , crossed, so it was read as SRC_B,. Fixing
+  the parser:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 392 tests pass, and the book-log tests passed 20 repeats. Now a short
+  mutation check of the new code, using the fixed script with a new mutation
+  list:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 7 mutations are caught. Now the full verification: asan, tsan, Clang,
+  format and tidy:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 392 tests pass on both builds. clang-tidy flags the CLI option function as
+  one point over the complexity limit and a missing const, so I'm moving the
+  value checks into small helpers. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● tidy and format are clean and all 392 tests pass. Now the documentation:
+  FR-17, a short §6.7 and §10 in the requirements, the README, learnings, the
+  review log and DD-25.
+  Ran 2 shell commands (ctrl+o to expand)
+
+● A final tsan run after the CLI refactor:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The book log is implemented and passes all 392 tests under debug, asan, tsan
+  and Clang. Nothing is committed yet.
+
+  Try it:
+  cmake --build --preset release
+  ./build/release/apps/mda_aggregator --sources SRC_A,SRC_B,SRC_C --instruments
+  EURUSD,GBPUSD \
+      --rate 5 --listen 9000 --book-log book.log
+  tail -f book.log        # in another terminal; Ctrl-C the aggregator when done
+  Each line shows every source's bid and ask, the resulting best bid and ask,
+  and what the quote did:
+  seq=2 GBPUSD changed by SRC_B | SRC_A 1.25063/1.250755 | SRC_B
+  1.25035/1.250475 | best bid 1.25063 SRC_A, best ask 1.250475 SRC_B, crossed
+  In a short run, the log had one line per processed quote (30) and one changed
+  line per emitted update (26), so you can match it against the stats.
+
+  How it works
+  - core: a pure format_book turns a book into one line. AggregatorCore has an
+    optional observer that is called after every applied quote; when the log is
+    off, it costs one check per quote.
+  - engine: the aggregator thread writes the lines. Application opens the file
+    before any thread starts and flushes it after the aggregator is joined.
+  - Bad paths: an empty --book-log is a bad command line (exit code 2). A path
+    that can't be opened is a start-up failure (exit code 1).
+
+  Tests
+  - BookLog.EveryLineHasTheCorrectBest runs 3 sources with 300 lines each and
+    re-checks every logged line:
+    - the best bid is the highest listed bid and belongs to the named source;
+    - the best ask is the lowest listed ask;
+    - crossed appears exactly when the best bid is above the best ask;
+    - the line counts match processed and emitted, and the last line per
+      instrument matches the final view.
+  - Other tests: a format table, an observer test, rows in the CLI table, and
+    tests for an unwritable path.
+  - One test bug, fixed: the parser read SRC_B, as a source name on crossed
+    lines.
+  - Mutation check: 7 mutations, all caught.
+
+  Records: FR-17, a new requirements §6.7, §10, the README, two learnings, a
+  follow-up section in the M8 review log, DD-25 marked decided, and prompts
+  #88–#92.
+
+  One limit: the checker verifies prices only. Which source keeps the best on a
+  tie is covered by the M3 scenario tests.
+
+  This is extra work after the m8 tag. I'd commit it as three commits: feat
+  (book log), test, then docs (requirements, README, learnings). The AI-usage
+  records would follow in a separate docs(ai-usage) commit. I'd leave tagging
+  and pushing for you to decide afterwards.
+
+  Shall I commit it that way?
+
+❯ <ide_opened_file>The user opened the file
+  <repo>/include/mda/queue/spsc_ring.hpp in
+  the IDE. This may or may not be related to the current
+  task.</ide_opened_file>
+
+❯ yes commit it, then tag and push
+
+● I'll use the tag m8.1, since m8 is already pushed and moving a pushed tag
+  would rewrite it. Logging this prompt first, then committing:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Both code commits build on their own and pass: 380 tests before the test
+  commit, 392 after. Tagging and pushing:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've committed the book log, tagged it m8.1 and pushed main and the tag. The
+  working tree is clean.
+
+  ┌─────────┬──────────────────────────────────────────────────────────────┐
+  │ Commit  │                           Content                            │
+  ├─────────┼──────────────────────────────────────────────────────────────┤
+  │ aa81375 │ feat: optional book log (--book-log PATH)                    │
+  ├─────────┼──────────────────────────────────────────────────────────────┤
+  │ 92b4704 │ test: book log tests                                         │
+  ├─────────┼──────────────────────────────────────────────────────────────┤
+  │ 5378602 │ docs: FR-17, requirements §6.7, README, learnings            │
+  ├─────────┼──────────────────────────────────────────────────────────────┤
+  │ 98eff15 │ docs(ai-usage): prompts #88–#93, DD-25, review-log follow-up │
+  └─────────┴──────────────────────────────────────────────────────────────┘
+
+  The two code commits were each built and tested on their own in a temporary
+  worktree: 380 tests pass before the test commit and 392 after.
+
+  I named the tag m8.1 instead of reusing m8, which was already pushed: moving
+  it would rewrite a tag other clones may have. Prompt #93 records that choice.
+
+  Next is M9, the design documentation and README. The session-8 transcript was
+  exported before prompts #88–#93, so the next export will include them.

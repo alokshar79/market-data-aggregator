@@ -717,3 +717,15 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** committed the book log as `feat`, `test` and `docs` commits plus this AI-usage record (prompts #88–#93), each code commit built and tested on its own in a temporary worktree. Tagged `m8.1`, because `m8` was already pushed and moving it would rewrite a published tag, and pushed `main` and the tag.
 **Outcome:** accepted.
+
+### #94 — 2026-12-15 — Second session-8 transcript exported
+> exported into ai-usage/transcripts/session-08b.txt
+
+**AI response:** checked `session-08b.txt`. `/export` writes the whole session, so it repeats `session-08.txt` and adds prompts #86 to #93, all of which are in it. Three home-directory paths (IDE notices) were replaced with `<repo>/`. No emails, account or organization ids, user names, session ids or temporary paths. This prompt came after the export, so only this log records it. Asked whether to commit and push the transcript with entry #94.
+**Outcome:** accepted (#95).
+
+### #95 — 2026-12-15 — Commit the second session-8 transcript and push
+> yes commit the transcript and push
+
+**AI response:** committed `ai-usage/transcripts/session-08b.txt` (three local paths replaced, no other personal data) with prompt-log entries #94 and #95, and pushed `main`. This exchange came after the export, so only this log records it.
+**Outcome:** accepted. This is the last prompt of session 8.
