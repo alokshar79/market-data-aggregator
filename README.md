@@ -39,10 +39,16 @@ CXX=clang++ cmake --preset debug --fresh
 
 ## Run
 
-The executable is a placeholder until M8:
 ```bash
-./build/debug/apps/mda_aggregator
+./build/release/apps/mda_aggregator --sources SRC_A,SRC_B,SRC_C --instruments EURUSD,GBPUSD \
+    --rate 2 --listen 9000
 ```
+It prints `listening on 127.0.0.1:9000` once it is ready. In other terminals:
+```bash
+nc localhost 9000      # then type: SNAPSHOT EURUSD
+nc localhost 9000      # then type: SUBSCRIBE GBPUSD   (streams BBO lines until you disconnect)
+```
+Ctrl-C (SIGINT) or SIGTERM shuts down cleanly: the final stats are printed on stdout and the exit code is 0. A bad command line exits with 2 and the usage text; a start-up failure (such as a busy port) exits with 1. `--help` lists every option (requirements §10). `--rate 0` (the default) runs the sources as fast as the aggregator takes them, which a terminal `nc` cannot keep up with, so it is disconnected as a slow client (FR-11).
 
 ## Code quality
 
@@ -58,7 +64,7 @@ All targets compile with `-Wall -Wextra -Wpedantic -Werror`.
 |---|---|
 | `include/mda/`, `src/` | The libraries: `mda_core`, `mda_queue`, `mda_sim`, `mda_net`, `mda_engine` |
 | `apps/` | The `mda_aggregator` executable |
-| `tests/` | GoogleTest suites |
+| `tests/` | GoogleTest suites: `mda_tests` (unit and in-process end-to-end) and `mda_e2e_tests` (runs the `mda_aggregator` binary) |
 | `cmake/` | Sanitizer options and toolchain checks |
 | `docs/` | Requirements, roadmap, design and time log |
 | `ai-usage/` | AI usage records (prompts, decisions, reviews, transcripts) |
