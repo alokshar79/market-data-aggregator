@@ -250,3 +250,35 @@ Each entry has the same headings: **What the AI produced** · **How I checked it
 - **`stop()` is not safe to call from two threads at once**, as for the aggregator. The §7 order calls it from main only.
 
 **My review:** I reviewed the first §6.4 and dropped its TCP design (#58, #60, #61), questioned the `Pacer` before approving the rewritten design (#62, #63), and had the first implementation simplified for reviewability (#64, #65). Reviewing the simplified code, I asked whether `stop()` or the queue's close comes first in `push_until_stopped` (#66). The AI explained that `stop()` always comes first in the §7 order, so the `kClosed` branch is a safety net, and at my request added a comment saying so. I approved the commit (#67).
+
+## M7: Publisher
+
+**What the AI produced:**
+- Options for how consumers get the aggregated view (#71): (a) the TCP publisher as specified, (b1) in-process with callbacks, (b2) in-process with a bounded queue per subscriber, (c) (b2) plus a TCP adapter later. It recommended (b2). After my questions on how (b) would show which client receives what (#72) and on the simplest TCP version (#73), it revised its recommendation to a lean TCP publisher with no output buffers. I chose that (#74, DD-23).
+- The design in requirements §6.5, with seven open questions and a planned mutation table (#74). I approved it, overriding Q7 to add a feed-handler rate now (#76).
+- Code: `parse_command`, `format_bbo` (`include/mda/core/protocol.hpp`, `src/core/protocol.cpp`); `is_valid_id` made public (`validation.hpp`); a new `net` area and `mda_net` library (`include/mda/net/fd.hpp`, `include/mda/net/tcp.hpp`, `src/net/tcp.cpp`); `Publisher` (`include/mda/engine/publisher.hpp`, `src/engine/publisher.cpp`); `Stats::publication.slow_clients` and `received`; `FeedConfig::lines_per_second`.
+- Tests: `tests/unit/core/protocol_test.cpp` (parser and formatter tables, prices read back exactly), `tests/unit/net/tcp_test.cpp` (`Fd`, port 0, port in use, accept, send, no SIGPIPE), `tests/unit/engine/publisher_test.cpp` (snapshot table; image then stream; subscribe before the instrument exists; subscribe twice; several clients; bad command; split and joined commands; too-long line; a client that left; slow client cut off while a fast one misses nothing; shutdown drain; stop with an open ring; lifecycle), the test client `tests/unit/test_client.hpp`, and `FeedHandlerTest.RateSpacesLinesOut`. 309 tests in total.
+
+**How it was checked:**
+- **Design first.** The options, then the design and its open questions, were reviewed before any code (#71–#76).
+- **Builds and tests.** debug, asan, tsan and a Clang build: 309 tests pass with no warnings. The new tests passed 100 repeated runs under debug and 30 under tsan.
+- **Mutation check.** 17 mutations, 15 caught (table in requirements §6.5.6). Two survive. The `closed()`-after-drain race was not caught in 300 runs: its window is a few instructions wide. Breaking on `closed()` without an empty drain is an equivalent mutation in this design. The run also showed that the planned split-command test did not catch a discarded input tail; the AI rewrote it to be deterministic, and it now catches it.
+- **Static checks.** clang-format and clang-tidy are clean.
+
+**Changes during the milestone (made by the AI itself):**
+- Two tests sent their fence `SNAPSHOT` before the publisher had drained the updates, and failed. The AI fixed the tests (wait for `received`), not the publisher.
+- `CommandsSplitAndJoined` made deterministic (see above); `TCP_NODELAY` in the test client.
+- Test bodies moved into helpers for clang-tidy's complexity limit; `NOLINT`s with reasons for the POSIX socket casts.
+- Clients are read before new ones are accepted in each loop pass (the pseudocode had the opposite order), so the `pollfd` array matches the client list by index.
+
+**Changes I required:**
+- **TCP, in its simplest form** (#74), after asking how in-process output would be seen (#72) and how simple TCP could be (#73).
+- **A sleep per line to control the feed handlers' rate now** (#76), "so nc clients can survive", instead of deferring it to M8 as the AI recommended (Q7).
+
+**Open concerns:**
+- **One race mutation is not caught by any test** (`closed()` read after the drain). The rule is argued in §6.2.2, tested at the ring level in M4, and the code follows it.
+- **`slow_clients` also counts a client that has gone away** if the publisher notices it through a failed send rather than through EOF.
+- **One `send` per line per subscriber.** Fine for a handful of clients; batching per client per drain is the throughput upgrade (§12).
+- **A dropped client's last line may be cut short** (a partial send before the close). It is documented in §5.2 and §12.
+- **The rate's stop latency is up to `1 s / rate`**, because the sleep is not interrupted by `request_stop()`. At a demo rate of, say, 100 lines/s, that is 10 ms.
+- **No manual `nc` demo yet:** the application is wired in M8, so the publisher has only been exercised through the tests.

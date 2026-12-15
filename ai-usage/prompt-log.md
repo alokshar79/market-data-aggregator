@@ -543,3 +543,53 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** committed `ai-usage/transcripts/session-06.txt` (two local paths replaced with `<repo>/`, no other personal data) together with prompt-log entries #68 to #70, and pushed `main`. This exchange came after the export, so only this log records it.
 **Outcome:** accepted. This is the last prompt of session 6.
+
+### #71 — 2026-12-14 — Start session 7 and M7 (publisher): options for how consumers get the aggregated view
+> We're starting session 7 of this assignment. Read CLAUDE.md (and docs/learnings.md, which it imports), then docs/roadmap.md and docs/requirements.md. Check `git log --oneline` and `git tag` to confirm M0–M6 are done. Check the last entry in ai-usage/prompt-log.md: log this prompt as the next number and continue from there. If any prompt-log entries are uncommitted, include them in the M7 docs(ai-usage) commit. Measure AI time and total time for M7 as CLAUDE.md describes (DD-19).
+>
+> Then start M7 (publisher) as described in roadmap §3 and requirements §2.4, §4, §5.2, §6, §6.2.2 and §7. The publisher is the only consumer of the M4 publish ring (SpscRing<BestQuoteUpdate>), which the M5 aggregator fills and closes.
+>
+> First decision (left open in DD-22): the brief says "External network connectivity ... not required", and in M6 we moved the sources in-process to keep the application small. Before any design, give me the options for how consumers get the aggregated view, for example (a) the TCP publisher as specified (FR-9, FR-11, FR-16: SNAPSHOT and SUBSCRIBE over loopback, slow-client disconnect, an nc demo) or (b) an in-process publisher: a thread that drains the ring into a latest-view cache and offers snapshot(instrument) and subscribe(instrument, callback) or a per-subscriber queue. For each option, say what it costs in code and tests, what it shows in the interview, and what it means for M8's end-to-end test and demo. Give your recommendation and wait for my decision.
+>
+> Once I have decided, write the design into docs/requirements.md (as for M4 to M6 in §6.2 to §6.4): the interfaces, which area each class lives in, pseudocode for the publisher loop including draining the ring with the §6.2.2 termination rule and shutdown (§7), how a slow consumer is handled without ever slowing the aggregator (NFR-4), and the test cases. Keep it the simplest design that meets the requirements: I want an application that can be reviewed and analysed easily, so offer the simple version first and add machinery only where a requirement needs it. Update or strike through (marked "changed in review") the requirements that the decision changes. Raise any behaviour the requirements leave open as a question with your recommendation. Wait for my approval before writing code.
+>
+> Tests (table-driven where it fits, named rows as in M2–M6): SNAPSHOT of a known and an unknown instrument; SUBSCRIBE gives the current image and then only that instrument's updates, in seq order; subscribing before the instrument exists; a bad command (if there is a command parser); a slow consumer; shutdown drains the ring until closed and empty. No sleeps for correctness. Every concurrency test must pass under the tsan preset, and run a mutation check before declaring the tests done.
+
+**AI response:** read CLAUDE.md, learnings, the roadmap and the requirements; confirmed tags `m0`–`m6` and a clean tree (prompts #68–#70 already committed). M7 starts at 22:37:54 UTC. Gave three options for how consumers get the aggregated view: (a) the TCP publisher as specified; (b) an in-process publisher with a latest-view cache, `snapshot()` and subscriptions, in two delivery variants (b1 callback on the publisher thread, b2 a bounded queue per subscriber, cut off when full); (c) (b) now with TCP as a thin adapter later. For each: code and test cost, what it shows in the interview, and the effect on M8. Recommended (b2). Waiting for the decision.
+**Outcome:** no decision yet: the user asked how the output of (b) would be shown (#72).
+
+### #72 — 2026-12-14 — How would (b1)/(b2) output be shown per client?
+> but in b1 & b2 how output would be published? Is it going in log for each client? How it would be shown which client is receiving what updates?
+
+**AI response:** explained that in (b) a "client" is code in the same process: in tests the test thread reads its subscription and asserts, with nothing printed; in the application, demo clients configured on the command line (`--client NAME=INSTR,...`), each a thread that reads its subscription and prints `NAME BBO,...` lines to stdout (one line per write under a shared mutex), so `grep` per name shows who received what; the final view is printed through `snapshot()` at shutdown. Offered per-client files as the alternative. Flagged a real problem: the sources are unpaced since DD-22, so a stdout printer will almost certainly be the slow consumer and be cut off within milliseconds; options are a per-line sleep (`--rate`, the S1 replacement from #64) or a small `--max-lines`. Compared with (a), where each `nc` window is visibly one client. Recommendation unchanged (b2), with stdout and a rate option to be raised in the design.
+**Outcome:** no decision yet: the user asked for the simplest TCP version (#73).
+
+### #73 — 2026-12-14 — Simplest way to write the TCP publisher
+> How TCP solution can be written in simplest way?
+
+**AI response:** sketched a minimal TCP publisher: one thread, one `poll()` over the listening socket and the clients with a 1 ms timeout, then drain the ring (§6.2.2). Main simplification: no output buffer per client; every line is sent with one non-blocking `send(MSG_DONTWAIT | MSG_NOSIGNAL)`, and a client whose send would block or is partial is disconnected (the kernel's send buffer is the slow-client limit, so FR-11's 1 MiB buffer goes). Kept what TCP cannot avoid: an input line buffer per client and a small pure command parser in `core`. `net` is an RAII `Fd` and `listen_tcp(port)`; port 0 plus `port()` for tests. Estimated ~270 lines of code and ~350 of tests, against ~180 and ~300 for (b2). Tests wait for `OK SUBSCRIBE` before pushing, so they need no sleeps; the slow-client test uses a client that never reads. M8 can run `Application` in the test process and connect to it, plus one SIGINT process test; the demo is `nc`. Asked for the decision again.
+**Outcome:** accepted (#74).
+
+### #74 — 2026-12-14 — Decision: the simplest TCP publisher; write the design
+> Go with the simplest TCP version, write the design
+
+**AI response:** wrote requirements §6.5 (draft, DD-23): areas and interfaces (`parse_command`/`format_bbo`/`is_valid_id` in `core`; RAII `Fd` and `listen_tcp`/`accept_client`/`local_port`/`send_line` in a new `net` area; `Publisher` in `engine`), pseudocode for the `poll` loop with the §6.2.2 drain rule and `stop()`, why it is correct (NFR-4, ordering, shutdown, no SIGPIPE), two new `Stats` counters (`slow_clients`, `received`), seven open questions with recommendations, the test list and a planned mutation table. Applied the changes that follow from the decision: FR-9 (127.0.0.1), FR-11 (a send that would block or is partial means slow), FR-13, §4, the §7 and §8 diagrams, §10, §12, and the roadmap. Recorded DD-23. No code written; waiting for approval.
+**Outcome:** no decision yet: the user asked what BBO means (#75).
+
+### #75 — 2026-12-15 — What does BBO stand for?
+> what BBO stands for?
+
+**AI response:** BBO is "best bid and offer": the highest bid and the lowest offer for an instrument at a moment. Here it is the aggregated best across all sources, so a `BBO` line carries the best bid and its source, the best offer and its source, and the `crossed` flag (§5.2). Mentioned the related market term NBBO (national best bid and offer, across US exchanges), which is the same idea as this aggregator's output. Repeated that the §6.5 design and Q1–Q7 still await approval.
+**Outcome:** answered; the user approved the design next (#76).
+
+### #76 — 2026-12-15 — Approve the design, implement M7, add a rate to the feed handlers
+> Approve the design, go ahead and implement M7. Lets add the sleep to control the rate in feedhandlers so nc clients can survive.
+
+**AI response:** marked §6.5 decided in review (Q1–Q6 as recommended; Q7 overridden: a rate now) and applied the §5.2, §6.4.3, §4 and §10 changes. Implemented `parse_command`/`format_bbo`, a public `is_valid_id`, the `net` area (`Fd`, `listen_tcp`, `local_port`, `accept_client`, `send_line`; `mda_net`), `Publisher`, two `Stats` counters, and `FeedConfig::lines_per_second` (a sleep of `1 s / rate` per line). Wrote the protocol, net and publisher tests, a test client and a rate test. The first run found two test bugs (fences sent before the publisher had drained). 17 mutations, 15 caught; the planned split-command test missed a discarded input tail and was made deterministic; one race mutation is not caught (300 runs) and one is equivalent. debug, asan, tsan and Clang pass (309 tests); the new tests passed 100 repeated runs under debug and 30 under tsan; format and tidy clean. Updated §6.5.6, DD-23, the review log, learnings and the README. Not committed: asked for approval.
+**Outcome:** accepted (#77).
+
+### #77 — 2026-12-15 — Commit M7
+> yes commit M7
+
+**AI response:** measured M7 from the session file: AI time about 37 min (options and design 6.5 min, implementation 27.7 min, commit 2 min up to the time-log commit), total 15 h 31 min wall clock (22:37:54 → 14:08:51 UTC next day), of which about 12 h 54 min was an overnight break, so about 2 h 37 min without it. Both are in the time log, since DD-19 counts breaks. Committed M7 as eight commits: the §6.5 design (`623ba7b`), the protocol and `is_valid_id` (`0f64206`), `mda_net` (`e077ccc`), `Publisher` (`b1d3c2d`), the feed-handler rate (`b5f987a`), tests (`160a5e1`), learnings/README/time log (`b613e40`), and this AI-usage record. Each code commit was built and tested on its own in a temporary worktree (253 tests before the test commit, 309 after). No tag and no push.
+**Outcome:** accepted.

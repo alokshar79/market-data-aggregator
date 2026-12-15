@@ -417,3 +417,53 @@ The AI read "every consumer thread" as the per-source feed threads, which are th
 **AI recommendation:** all four (S1–S4). It would keep the seed per source, the tag on each line, `push_for`, the hand-made random-number mapping and `max_lines`.
 **Result:** the generator is a fixed table of eight invalid lines (`{src}` replaced by the source id; the V-3 line uses the reserved id `SPOOF`) and a two-line price formula. `FeedHandler::run()` is a five-line loop. `Pacer` and its tests are deleted, and `rate` leaves `FeedConfig` and the §10 CLI. Q3 in requirements §6.4.5 is struck through and marked changed in review. Lines over 256 bytes are no longer generated; the M2 parser tests cover that limit.
 **Reflected in:** requirements §6.4 (decided in review; the dropped TCP design is summarised in one paragraph) and the sections above; `include/mda/queue/bounded_mpsc_queue.hpp`, `include/mda/sim/quote_generator.hpp`, `src/sim/quote_generator.cpp`, `include/mda/engine/feed_handler.hpp`, `src/engine/feed_handler.cpp`; `tests/unit/sim/`, `tests/unit/engine/feed_handler_test.cpp`, `tests/unit/queue/bounded_mpsc_queue_test.cpp`.
+
+## DD-23: The publisher keeps TCP, in its simplest form (prompts #71–#74)
+
+**Context:** DD-22 moved the sources in-process and left the publisher open ("Decide later at M7"). For M7, I asked for the options for how consumers get the aggregated view before any design (#71).
+
+**Options offered (#71, summarised from the AI's answer):**
+
+| Option | Code / tests | Interview | M8 |
+|---|---|---|---|
+| (a) TCP publisher as specified: `net` area (RAII `Fd`, listen/accept, non-blocking sockets), command parser, `poll` loop with per-client input framing, subscription set and 1 MiB output buffer | ~550–700 / ~500 lines; the slow-client test depends on kernel buffer sizes | non-blocking I/O, `poll`, partial writes, protocol design; the largest and most Linux-detailed piece; reverses the DD-22 reasoning | spawn the process, find the port, SIGINT, `waitpid`; `nc` demo |
+| (b1) In-process: cache plus `snapshot()`, `subscribe(instrument, callback)` called on the publisher thread | ~120 lines | — | — |
+| (b2) In-process: cache plus `snapshot()`, `subscribe()` returning a bounded queue per subscriber, pre-loaded with the image; `push_for(…, 0)`, cut off when full | ~150–200 / ~300 lines, all deterministic; no bad-command test | fan-out, slow-consumer isolation; no sockets | `Application` in the test process; `--print` demo |
+| (c) (b2) now, a TCP adapter later as an extension | as (b2) | as (b2) plus a story for "expose it over the network" | as (b2) |
+
+(b1) was described as: a slow callback stalls the publisher and the other subscribers, there is no way to say "slow" without timing, and calling `subscribe` inside a callback deadlocks.
+**AI recommendation (#71):** (b2): consistent with DD-22 and the brief, covers every requested test but the bad command deterministically, meets FR-11 by reusing the M4/M6 queue, about a third of (a)'s code.
+
+**My follow-up questions:**
+- "but in b1 & b2 how output would be published? Is it going in log for each client? How it would be shown which client is receiving what updates?" (#72). The AI explained that in (b) a client is code in the process. Tests assert on the queue. The application would need demo clients (`--client NAME=INSTR,...`), each a thread printing `NAME BBO,...` to stdout. It flagged that with unpaced sources a stdout printer would be cut off as slow within milliseconds, so a per-source rate would be needed. It noted that with TCP each `nc` window is visibly one client.
+- "How TCP solution can be written in simplest way?" (#73). The AI sketched a lean TCP publisher: one thread and one `poll` loop, **no output buffer per client** (one non-blocking `send` per line; a send that would block or is partial disconnects the client, so the kernel's send buffer is the slow-client limit), an input line buffer per client, a pure command parser in `core`, and a `net` area of an RAII `Fd` plus `listen_tcp`. Estimate ~270 lines of code and ~350 of tests (against ~180 and ~300 for (b2)). Tests are ordered by the protocol (`OK SUBSCRIBE`) and run on port 0. M8 can drive `Application` in the test process over TCP, and the demo is `nc`, with no demo-client code.
+  **Revised AI recommendation (#73):** this simplest TCP version over (b2): only about 90 lines more, it keeps the specification, the bad-command test and the `nc` demo, and it saves the demo clients (b) would need in M8. The cost is FR-11's wording: the kernel's buffer replaces the 1 MiB limit.
+
+**My decision (#74, word for word):** "Go with the simplest TCP version, write the design"
+**Reasoning:** the AI's analysis in #72–#73: in-process consumers would need their own demo-client code to make the output visible, so the lean TCP version is barely larger, and it keeps the specified protocol and the `nc` demo.
+
+**The design's open questions** (word for word from requirements §6.5.5):
+
+| # | Question | Options | AI recommendation |
+|---|---|---|---|
+| Q1 | How does `stop()` end the thread? | (a) the loop ends by itself when the ring is closed and drained. `stop()` also sets a flag, which ends the loop only if the ring is not closed (`c ? n == 0 : s`); (b) `stop()` only joins, and the loop ends only on closed and drained | **(a).** In the §7 order both behave the same: everything is drained. (b) hangs `stop()` and the destructor whenever the ring is never closed (a test without an aggregator, or `Application` unwinding after an error). It is the same reason as `push_for` in DD-22 Q1. |
+| Q2 | Odd input lines | (a) strip one trailing `\r`; ignore empty lines; a client that sends more than 64 bytes without `\n` is disconnected; (b) treat all of them as `ERR bad command` and keep reading | **(a).** `nc` sends a blank line when you press Enter twice, and telnet ends lines with `\r\n`, so both would get errors under (b). A 64-byte line cannot be a valid command, and discarding up to the next `\n` would need resynchronisation code. |
+| Q3 | Which instrument ids does a command accept? | (a) the V-2 rule, through a new public `is_valid_id()` that `validate()` also uses; (b) any non-empty word | **(a).** The same rule on both sides. `SUBSCRIBE EUR/USD` gets `ERR bad command` instead of a subscription that can never receive data. Commands are case-sensitive, with exactly one space, as §5.2 writes them. |
+| Q4 | `SUBSCRIBE` twice to the same instrument | (a) idempotent: `OK` and the image again, but one stream (subscriptions are a set); (b) `ERR already subscribed` | **(a).** No new reply in the protocol, and a client can use it to get the image again. |
+| Q5 | What does the latest-view cache hold? | (a) the formatted `BBO` line per instrument; (b) the `BestQuoteUpdate` | **(a).** The cache is used only to send that line (`SNAPSHOT`, the image after `SUBSCRIBE`). Each update is formatted once and the same string is sent to every subscriber. |
+| Q6 | Finding an instrument's subscribers | (a) scan every client's set for each update; (b) an index `instrument → clients` | **(a).** A handful of clients in this application; (b) must be kept in step when clients go. It is the upgrade if there are many clients. |
+| Q7 | Demo with unpaced sources (DD-22) | (a) decide in M8: the sources generate as fast as the aggregator takes them, so an `nc` printing to a terminal is likely to be disconnected as slow; a per-source rate (one sleep per line) would fix it; (b) do something in M7 | **(a).** It is a property of the sources and the demo, not of the publisher. The publisher's behaviour is correct as designed: a client that cannot keep up is cut off. |
+
+I asked what BBO stands for (#75): best bid and offer.
+**My decision (#76, word for word):** "Approve the design, go ahead and implement M7. Lets add the sleep to control the rate in feedhandlers so nc clients can survive."
+So Q1–Q6 were accepted, and **Q7 was overridden**: the rate is added in M7, not deferred to M8. It is the "sleep `1 s / rate` per line" replacement the AI had offered for the `Pacer` in #64, which I had then dropped "for now" (DD-22 S1). `FeedConfig::lines_per_second`, 0 = unpaced; `--rate` in §10 (parsed in M8).
+
+**Changes during implementation (made by the AI, flagged for review):**
+- **Two test bugs, found by the first run:** two tests sent their fence `SNAPSHOT` straight after `try_push`, so the publisher could answer it before draining the updates. Fixed by waiting for `received` (`push_and_wait`) first. The publisher was right; the tests broke the rule stated at the top of their own file.
+- **`CommandsSplitAndJoined` made deterministic after the mutation run:** the planned version (one command over two plain sends) did not catch a discarded input tail, because the kernel merged the halves. Now one send ends mid-line, and its reply proves the publisher has read that chunk before the rest is sent.
+- The test client sets `TCP_NODELAY` (Nagle held the second half of a split command back for 40 ms).
+- clang-tidy: test bodies moved into `ask`/`reads`/`push_paced` helpers that return `AssertionResult` or `bool` (cognitive complexity); `NOLINT`s with reasons for `reinterpret_cast` to `sockaddr*` and the vararg `fcntl` in a test.
+- The publisher reads its clients before accepting new ones in each pass, so the `pollfd` array matches `clients_` by index (the pseudocode had accept first).
+- Mutation results: 17 mutations, 15 caught. One is not caught (the `closed()`-after-drain race, 300 runs). One is an equivalent mutation (the `drained == 0` condition is redundant when `closed()` is read before an unbounded drain).
+
+**Reflected in:** requirements §6.5 (decided in review), §5.2, §6.4.3, §4, §10; FR-9 (127.0.0.1), FR-11 (slow-client limit), FR-13, §7 and §8 diagrams, §12 (changed in review); roadmap layout, M7 row and demo; `include/mda/core/protocol.hpp`, `src/core/protocol.cpp`, `include/mda/core/validation.hpp` (`is_valid_id`), `include/mda/net/`, `src/net/tcp.cpp`, `include/mda/engine/publisher.hpp`, `src/engine/publisher.cpp`, `include/mda/core/stats.hpp`, `FeedConfig::lines_per_second`; tests in `tests/unit/core/protocol_test.cpp`, `tests/unit/net/tcp_test.cpp`, `tests/unit/engine/publisher_test.cpp`, `tests/unit/test_client.hpp`, `FeedHandlerTest.RateSpacesLinesOut`.
