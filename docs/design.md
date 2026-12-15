@@ -47,7 +47,7 @@ flowchart LR
 
 | Component | Area | Thread | Responsibility | Code |
 |---|---|---|---|---|
-| `QuoteGenerator` | `sim` | (feed's) | Writes synthetic feed lines (requirements §5.1) (base price ± 0.01 % with a 0.03 % spread, so never crossed across sources (DD-29), and one of eight fixed invalid lines at `--invalid-ratio`), seeded per source | `src/sim/quote_generator.cpp` |
+| `QuoteGenerator` | `sim` | (feed's) | Writes synthetic feed lines (requirements §5.1) (base price ± 0.01 % with a 0.03 % spread, so never crossed across sources (DD-29), except for the `--crossed-pct` share of lines quoted away from the market (DD-30); and one of eight fixed invalid lines at `--invalid-ratio`), seeded per source | `src/sim/quote_generator.cpp` |
 | `parse_quote_line`, `validate` | `core` | (feed's) | V-1 parsing with `from_chars`; the stateless rules V-2…V-6 | `src/core/parser.cpp`, `src/core/validation.cpp` |
 | `FeedHandler` | `engine` | 1 per source | Generate → parse → validate → stamp `recv_ns` → `push_for` into the ingest queue; count rejects | `src/engine/feed_handler.cpp` |
 | `BoundedMpscQueue<Quote>` | `queue` | — | Ingest: blocks producers when full (backpressure), the consumer when empty | `include/mda/queue/bounded_mpsc_queue.hpp` |
@@ -211,7 +211,7 @@ The suite has one sleep: `FeedHandlerTest.BlockedQuoteSurvivesPushTimeouts` wait
 - **Stop latency up to `1 s / rate`** with `--rate`, because the per-line sleep is not interrupted.
 - **The shutdown flush waits without limit** if the publisher has already stopped. The shutdown order (requirements §7) prevents that.
 - **Preconditions not enforced at run time:** `pop_batch(max = 0)` (an `assert`), a timeout that would overflow, one producer and one consumer on the ring, and `stop()` from two threads at once. Only the engine calls these, and it calls them correctly.
-- ~~**Most demo books are crossed:** each source's bid is drawn within ±0.1 % of the base price, but the spread is 0.01 %, so one source's bid is often above another's offer. That is valid (V-5) but unrealistic. A narrower offset fixes it.~~ Fixed after submission (DD-29): the offset is now ±0.01 % and the spread 0.03 %, so the simulated books are never crossed. The `crossed` flag is covered only by unit tests that build crossed books by hand.
+- ~~**Most demo books are crossed:** each source's bid is drawn within ±0.1 % of the base price, but the spread is 0.01 %, so one source's bid is often above another's offer. That is valid (V-5) but unrealistic. A narrower offset fixes it.~~ Fixed after submission (DD-29): the offset is now ±0.01 % and the spread 0.03 %, so the simulated books are never crossed. `--crossed-pct N` (DD-30) brings crossed books back on demand; N is a per-line chance, so the share of crossed books is higher (about 2–3% at N = 1 with three sources).
 - **Two unexplained intermittent failures** in the M8 mutation runs (2 of 10 and 1 of 9). They have not been reproduced since ([requirements §6.6.5](requirements.md#665-mutation-check-results)).
 - **Mutations not caught:** the `closed()`-after-drain race and the timestamp guard (§9).
 - **Found in the self-review (M10) and not fixed** ([review-summary.md](review-summary.md)): `Signals.*` can fail under heavy CPU load because it may signal before any quote is accepted (a test bug, and the probable cause of the M8 intermittent failures above); a half-closed client is dropped; the publisher spins if `accept` hits the fd limit; subscriptions per client are not capped. None is blocking.

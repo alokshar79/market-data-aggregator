@@ -68,7 +68,7 @@ BBO,10,GBPUSD,1.250077,SRC_B,1.250281,SRC_A,0,1797372594818874900
 BBO,11,GBPUSD,1.250093,SRC_C,1.250281,SRC_A,0,1797372595319121561
 BBO,12,GBPUSD,1.25012,SRC_B,1.250281,SRC_A,0,1797372595819283981
 ```
-A `BBO` line is `seq,instrument,bid,bid_src,offer,offer_src,crossed,ts_ns` ([requirements §5.2](docs/requirements.md#52-publisher-protocol-client--publisher)). The first line after `OK` is the current image. `seq` counts per instrument; a gap means updates were conflated. `crossed=1` means the best bid from one source is above the best offer from another: valid, and flagged rather than hidden. The simulated sources never produce it: their spread is wider than the gap between any two sources' bids (DD-29), so the flag is exercised by the unit tests.
+A `BBO` line is `seq,instrument,bid,bid_src,offer,offer_src,crossed,ts_ns` ([requirements §5.2](docs/requirements.md#52-publisher-protocol-client--publisher)). The first line after `OK` is the current image. `seq` counts per instrument; a gap means updates were conflated. `crossed=1` means the best bid from one source is above the best offer from another: valid, and flagged rather than hidden. By default the simulated sources never produce it: their spread is wider than the gap between any two sources' bids (DD-29). Add `--crossed-pct N` (0–100) to have each valid line quote away from the market with chance N% (DD-30). That is per line, not per book: with three sources, `--crossed-pct 1` crosses about 2–3% of books, 10 about 27%, 100 nearly all.
 
 Ctrl-C (SIGINT) or SIGTERM shuts down cleanly and prints the final counters on stdout:
 ```
@@ -148,4 +148,4 @@ All targets compile with `-Wall -Wextra -Wpedantic -Werror`.
 
 **Time:** about 8–10 h was the brief's estimate; the time actually taken, per milestone, is in [docs/time-log.md](docs/time-log.md) (no scope was cut to fit the budget, DD-19).
 
-**Final submission commit:** the commit tagged `submission-final-2` (crossed demo books fixed after submission, DD-29). `submission-final` marks the first submission.
+**Final submission commit:** the commit tagged `submission-final-3` (after submission: crossed demo books fixed, DD-29, and `--crossed-pct` added, DD-30). `submission-final` marks the first submission.

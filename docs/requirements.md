@@ -630,7 +630,7 @@ next(ts_ns):
   offer = bid + base × 0.0003              # a fixed spread, over twice the offset (was 0.0001, DD-29)
   return "<source>,<instrument k>,<bid>,<offer>,<ts_ns>", None
 ```
-- **Prices (changed in review, DD-22; changed again in review, DD-29):** the base price plus or minus a random offset of ~~up to 0.1%, with a fixed spread~~ up to 0.01%, with a fixed spread of 0.03%. There is no state between lines, and every source quotes near the same base. ~~so the aggregated book is realistic and is sometimes crossed across sources (which exercises the flag).~~ The spread is more than twice the offset, so one source's bid is never above another's offer and the aggregated book is never crossed; the flag is tested by the unit tests that build crossed books. ~~A random walk with mean reversion per instrument.~~ Prices are written with `std::to_chars` (fixed, 6 decimals), which is locale-independent like the parser.
+- **Prices (changed in review, DD-22; changed again in review, DD-29):** the base price plus or minus a random offset of ~~up to 0.1%, with a fixed spread~~ up to 0.01%, with a fixed spread of 0.03%. There is no state between lines, and every source quotes near the same base. ~~so the aggregated book is realistic and is sometimes crossed across sources (which exercises the flag).~~ The spread is more than twice the offset, so one source's bid is never above another's offer and the aggregated book is never crossed; the flag is tested by the unit tests that build crossed books. **Added after submission (DD-30):** with `crossed_pct` > 0, a valid line is, with that chance in %, centred at base × 1.0006 (`cross_above`) or base × 0.9991 instead of the base, so its bid is above every normal offer or its offer below every normal bid; the extra random number is drawn only when `crossed_pct` > 0, so the default stream is unchanged (§10). ~~A random walk with mean reversion per instrument.~~ Prices are written with `std::to_chars` (fixed, 6 decimals), which is locale-independent like the parser.
 - **Invalid lines (changed in review, DD-22):** a fixed array of eight lines, one chosen at random. `{src}` is replaced by the generator's source id when it is constructed, so each line breaks exactly the rule it is tagged with (V-2 is checked before V-3, and V-3 before V-4):
 
   | Line | Rule |
@@ -791,6 +791,7 @@ All recommendations were accepted (#63). Q3 was changed afterwards, when the gen
 - `EveryLineMatchesItsTag`: 100 000 lines at ratio 0.2; each line through `parse_quote_line` and `validate` gives exactly its tag.
 - `EveryInvalidLineOccurs`: at ratio 1, all eight lines and all six rules appear, and no line is valid.
 - `ValidPricesAreBasePlusOrMinusOffset`: 100 000 lines, each uncrossed and within ~~0.1%~~ 0.01% of its base price (DD-29). `SourcesNeverCrossEachOther` (DD-29): three sources × 100 000 lines; per instrument, the highest bid is below the lowest offer. `DifferentSeedsDifferentStreams` allows up to 5 equal lines in 200, since the narrower offset leaves about 200 bids per instrument on the 6-decimal grid.
+- Added after submission (DD-30): `CrossedPctTest` (table: 0, 1, 10 below, 50, 100 below; 100 000 lines): the share of lines away from the market is within ±0.005 of N%. `CrossingLinesMatchTheirTags` (N = 50, above and below, ratio 0.2). `CrossingQuotesCrossEveryOtherKind`: over 100 000 lines each, a crossing bid above is over every normal offer and every crossing offer below, and a crossing offer below is under every normal bid. `CrossedPctAboveHundredThrows`. CLI rows `CrossedPct*` (accept 0, 37, 100; reject 101, -1, 1.5, `abc`, empty). `BookLog.CrossedPctControlsCrossedBooks` (real runs at 0, 30 and 100: every line's best correct, crossed lines exactly when N > 0). Mutation check: 5 mutations (one crossing direction for every source, half the chance, too small a shift, 100 rejected, option not passed to the feeds), all caught.
 - `InvalidRatioTest` (table: 0, 0.01, 0.1, 0.5, 1; 100 000 lines): the invalid fraction is within ±0.005, over 5 standard deviations at 0.1, so the check finds bias and cannot fail by chance.
 - `QuoteGeneratorConstructorTest` (table): no instruments; ratio below 0, above 1, NaN; bad or empty source id; bad instrument id; the reserved `SPOOF` source id. `NonPositiveTimestampThrows`.
 
@@ -1105,6 +1106,7 @@ struct AppConfig {
   std::vector<std::string> sources;       // --sources A,B,C          required
   std::vector<std::string> instruments;   // --instruments X,Y        required
   double invalid_ratio = 0.01;            // --invalid-ratio          [0, 1]
+  std::uint32_t crossed_pct = 0;          // --crossed-pct            0..100 (added after submission, DD-30)
   std::uint64_t seed = 42;                // --seed                   source i gets seed + i
   std::uint32_t rate = 0;                 // --rate                   lines/s per source, 0 = unpaced
   std::uint16_t port = 9000;              // --listen                 0..65535, 0 = any free port (Q2)
@@ -1364,12 +1366,13 @@ sequenceDiagram
 ## 10. Configuration (CLI)
 ```
 mda_aggregator --sources SRC_A,SRC_B,SRC_C --instruments EURUSD,GBPUSD,USDJPY
-               [--invalid-ratio 0.01] [--seed 42] [--rate 0]
+               [--invalid-ratio 0.01] [--crossed-pct 0] [--seed 42] [--rate 0]
                --listen 9000 [--ingest-capacity 65536] [--publish-capacity 16384]
                [--max-lines 0] [--book-log PATH] [--help]
 ```
 Changed in review (DD-22): `mda_feed_sim` and the `--source ID=host:port` options are removed. Source *i* in `--sources` gets the seed `seed + i`. The publisher keeps `--listen` (DD-23: TCP on 127.0.0.1). `--rate` is lines per second per source, 0 = unpaced (DD-23 Q7).
 Added in M8 (DD-24): `--listen` is optional (default 9000) and accepts 0 (any free port); `--max-lines` per source, 0 = no limit (for tests); `--help`. Options are `--name value`, each at most once (Q4). Exit codes: 0 after a clean shutdown or `--help`, 2 for a bad command line, 1 for a start-up failure (Q6). The parser is `parse_args` in `core` (§6.6). `--book-log PATH` writes the book log of FR-17 (DD-25, §6.7); an empty path is rejected, and a path that cannot be opened is a start-up failure (exit code 1).
+Added after submission (DD-30): `--crossed-pct N`, a whole number 0–100, default 0. Each valid line quotes away from the market with chance N%: even-numbered sources (0, 2, …) above, their bid over every normal offer, and odd-numbered sources below, their offer under every normal bid, so the book is crossed while that quote is the source's latest. N is a per-line chance, not the share of crossed books: with three sources, 1 gives about 2–3% crossed books, 10 about 27% and 100 almost all (only an instrument's first quote cannot cross). A value above 100, negative, fractional or not a number is a bad command line (exit code 2).
 
 ---
 
