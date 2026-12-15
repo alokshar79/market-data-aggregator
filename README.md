@@ -48,7 +48,7 @@ It prints `listening on 127.0.0.1:9000` once it is ready. In other terminals:
 nc localhost 9000      # then type: SNAPSHOT EURUSD
 nc localhost 9000      # then type: SUBSCRIBE GBPUSD   (streams BBO lines until you disconnect)
 ```
-Ctrl-C (SIGINT) or SIGTERM shuts down cleanly: the final stats are printed on stdout and the exit code is 0. A bad command line exits with 2 and the usage text; a start-up failure (such as a busy port) exits with 1. `--help` lists every option (requirements §10). `--rate 0` (the default) runs the sources as fast as the aggregator takes them, which a terminal `nc` cannot keep up with, so it is disconnected as a slow client (FR-11).
+Ctrl-C (SIGINT) or SIGTERM shuts down cleanly: the final stats are printed on stdout and the exit code is 0. A bad command line exits with 2 and the usage text; a start-up failure (such as a busy port) exits with 1. `--help` lists every option (requirements §10). To see how each best bid and ask is computed, add `--book-log book.log`: after every quote it writes every source's bid/ask and the resulting best, marked `changed`, `unchanged` or `out_of_order` (FR-17). It slows the aggregator, so use it with `--rate`. `--rate 0` (the default) runs the sources as fast as the aggregator takes them, which a terminal `nc` cannot keep up with, so it is disconnected as a slow client (FR-11).
 
 ## Code quality
 

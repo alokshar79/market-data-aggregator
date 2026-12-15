@@ -88,6 +88,7 @@ Stateful rules, checked in the aggregator (they need the stored state):
 | FR-11 | `SUBSCRIBE <instrument>` sends the instrument's current image (if there is one) and then streams every aggregated update for it. Subscribing to an instrument that has not been seen yet is allowed; data starts when the instrument first appears. A **slow subscriber** ~~whose output buffer goes over its limit (default 1 MiB)~~ **to which a line cannot be sent at once in full (the send would block or is partial, so the kernel's socket send buffer is the limit; changed in review, DD-23)** is disconnected; it must never slow down the aggregator. |
 | FR-12 | ~~Snapshot file~~ **Removed in review.** |
 | FR-13 | Counters (accepted, rejected per rule, out-of-order, conflated, clients, slow-client disconnects) are kept in `Stats` and printed by `main` at shutdown. They are not exposed through a client command, because clients only have the two commands. |
+| FR-17 | **Added in review (DD-25):** an optional **book log** (`--book-log PATH`, off by default) shows that the best bid and offer are computed correctly: after every applied quote, one line with every source's bid and ask for the instrument, the resulting best bid and ask with their sources, and whether the quote changed the best (`changed`, `unchanged`, `out_of_order`). It is a debug aid: writing it is I/O on the aggregator thread, which NFR-4 rules out for normal running, so it is meant for use with `--rate`. |
 | FR-16 | `SNAPSHOT <instrument>` returns the instrument's latest aggregated image once (`ERR unknown` if it has never been seen). The connection stays open for more commands. |
 
 ### 2.5 Lifecycle
@@ -1251,6 +1252,23 @@ Risks, one line each:
 
 **Open point:** in the repeated runs, `aggregator-before-feeds` failed once in 2 of 10 runs and `seed-not-per-source` in 1 of 9. The script printed only "caught", not which test failed, and neither result has been reproduced since: 0 in 4 further runs of each, 0 in 20 rounds of both full suites and 15 rounds of the M8 suites on unchanged code. Some test may fail intermittently under load. It is recorded here and not explained away.
 
+### 6.7 Book log (M8 follow-up, decided in review: DD-25)
+
+Added after the M8 demo to make the BBO computation visible (#91–#92). All four recommendations were accepted.
+
+| Piece | Area | Role |
+|---|---|---|
+| `QuoteBook::quotes()` | `core` | Read-only access to the latest quote per source, in first-seen order |
+| `format_book(book, status, source)` | `core` (`book_log.hpp/.cpp`) | One line, pure: `seq=41 EURUSD changed by SRC_B \| SRC_A 0.9996/1.0005 \| SRC_B 1.0004/1.0008 \| best bid 1.0004 SRC_B, best ask 1.0005 SRC_A`, plus `, crossed` when the best bid is above the best ask. The best is `current()`, the image last emitted; prices are printed in the shortest exact form, as in `BBO` lines |
+| `AggregatorCore::set_book_observer` | `core` | An optional `std::function` called after every applied quote with the book, the `ApplyStatus` and the quote's source. Unset by default: one empty-function test per quote |
+| `Aggregator::set_book_log(std::ostream&)` | `engine` | Connects the observer to a stream before `start()`; the aggregator thread writes every line |
+| `Application` | `engine` | Opens `std::ofstream book_log_` from `--book-log` (declared before the aggregator, so it outlives it) and flushes it in `stop()` after the aggregator has been joined |
+
+Risks: the log slows the aggregator (I/O on its thread, NFR-4), so it is off by default and documented for use with `--rate`; a path that cannot be opened fails before any thread starts.
+
+Tests: `FormatBook/<row>` (first quote, best from two sources, unchanged, out of order, crossed, exact prices); `AggregatorCoreObserver.SeesEveryAppliedQuote`; `CliAccepts/BookLog`, `CliRejects/BookLogEmpty`; `BookLog.EveryLineHasTheCorrectBest` (a real run of 3 sources × 300 lines: every line's best bid is the highest listed bid and belongs to the named source, the best ask the lowest listed ask, `crossed` exactly when bid > ask; the line count equals `processed`, the `changed` lines equal `emitted`, and the last line per instrument shows the final view); `BookLog.UnwritablePathThrows`; `Process.UnwritableBookLogExitsOne`.
+Mutation check: 7 mutations (best taken from the first source, observer called only on changes, status words swapped, no `crossed` suffix, no flush in `stop()`, best bid as the minimum, log not wired up), all caught.
+
 ---
 
 ## 7. Clean shutdown sequence
@@ -1348,10 +1366,10 @@ sequenceDiagram
 mda_aggregator --sources SRC_A,SRC_B,SRC_C --instruments EURUSD,GBPUSD,USDJPY
                [--invalid-ratio 0.01] [--seed 42] [--rate 0]
                --listen 9000 [--ingest-capacity 65536] [--publish-capacity 16384]
-               [--max-lines 0] [--help]
+               [--max-lines 0] [--book-log PATH] [--help]
 ```
 Changed in review (DD-22): `mda_feed_sim` and the `--source ID=host:port` options are removed. Source *i* in `--sources` gets the seed `seed + i`. The publisher keeps `--listen` (DD-23: TCP on 127.0.0.1). `--rate` is lines per second per source, 0 = unpaced (DD-23 Q7).
-Added in M8 (DD-24): `--listen` is optional (default 9000) and accepts 0 (any free port); `--max-lines` per source, 0 = no limit (for tests); `--help`. Options are `--name value`, each at most once (Q4). Exit codes: 0 after a clean shutdown or `--help`, 2 for a bad command line, 1 for a start-up failure (Q6). The parser is `parse_args` in `core` (§6.6).
+Added in M8 (DD-24): `--listen` is optional (default 9000) and accepts 0 (any free port); `--max-lines` per source, 0 = no limit (for tests); `--help`. Options are `--name value`, each at most once (Q4). Exit codes: 0 after a clean shutdown or `--help`, 2 for a bad command line, 1 for a start-up failure (Q6). The parser is `parse_args` in `core` (§6.6). `--book-log PATH` writes the book log of FR-17 (DD-25, §6.7); an empty path is rejected, and a path that cannot be opened is a start-up failure (exit code 1).
 
 ---
 
