@@ -401,3 +401,15 @@ The latency points (L1–L12) are recorded in DD-27. The AI's top two: an `event
 **Open concerns:** the `crossed=1` path is no longer seen in the demo; it is covered by `QuoteBook`, `FormatBbo/Crossed` and `FormatBook` unit tests and by `BookLog.EveryLineHasTheCorrectBest`'s check that `crossed` appears exactly when bid > ask.
 
 **My review:** I asked for the simplest fix (#117) and approved the recommended option and the new tag (#118).
+
+## Post-submission: `--crossed-pct` (DD-30)
+
+**What the AI produced:** the `--crossed-pct` option (CLI, `AppConfig`, `FeedConfig`, `QuoteGenerator`), alternating crossing directions per source, nine CLI rows, four generator tests plus a five-row table, one end-to-end book-log test, and docs.
+
+**How it was checked:** the price bounds argued first (DD-30) and checked by `CrossingQuotesCrossEveryOtherKind` over 100 000 lines. Mutation check, 5 mutations, all caught: one direction for every source (`BookLog` at 100), half the chance (`CrossedPctTest`), shift 0.0004 (`CrossingQuotesCrossEveryOtherKind`), 100 rejected (`CliAccepts/CrossedPctHundred`), option not passed to the feeds (`BookLog`). All presets 410/410, Clang, clang-format, clang-tidy (a cognitive-complexity warning fixed by moving one run into an `AssertionResult` helper). Real runs at 0, 1, 10, 50 and 100 measured the share of crossed books.
+
+**Changes and rejections:** the AI changed its own approved proposal (one direction) to alternating directions after finding it could not cross at 100%; told the user in the reply and in DD-30.
+
+**Open concerns:** N is a per-line chance, not the share of crossed books (accepted in #120). With one source, nothing can cross.
+
+**My review:** I asked for a suggestion first (#119), chose the whole-number percentage and accepted the per-line meaning (#120).

@@ -918,3 +918,15 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** changed `kMaxOffset` to 0.0001 and `kSpread` to 0.0003 in `src/sim/quote_generator.cpp`; tightened `ValidPricesAreBasePlusOrMinusOffset` to 0.01%; added `SourcesNeverCrossEachOther` (three sources × 100 000 lines, highest bid below lowest offer per instrument). `DifferentSeedsDifferentStreams` then failed: with the narrower offset each instrument has about 200 bids on the 6-decimal grid, so two seeds shared one line in 200; relaxed it to at most 5 equal lines. All presets (393/393), Clang, format and tidy pass. Re-captured the README demo output from a real run (no crossed line in the book log) and updated design.md §1/§11, requirements §6.4.1/§6.4.6, DD-29, the review log, learnings and the time log. Committed and tagged `submission-final-2`; not pushed, awaiting approval.
 **Outcome:** accepted.
+
+### #119 — 2026-12-15 — An option for the probability of crossed prices; suggest first
+> Yes its working. Can we pass something from command like which probabity to get crossed. 1-100 to have 1% to 100% probablity to create crossed prices? first suggest me how!
+
+**AI response:** proposed `--crossed-pct N` (0–100, default 0): with chance N% a valid line quotes away from the market (bid above every normal offer), passed through `cli` → `Application` → `FeedConfig` → `QuoteGenerator` like `--invalid-ratio`; the extra random number drawn only when N > 0 so default streams are unchanged. Explained that N is a per-line chance, not the share of crossed books (about 3% at N = 1 with three sources), and that an exact book share would need state shared across generator threads. Listed the tests and records, and the new tag `submission-final-3`. Asked whether to use a whole-number percentage, as asked, or a 0–1 ratio like `--invalid-ratio`. The push of `submission-final-2` asked about in the previous reply was not answered, so nothing was pushed.
+**Outcome:** accepted (#120).
+
+### #120 — 2026-12-15 — Use --crossed-pct 0-100, go ahead
+> yes, use --crossed-pct 0-100, go ahead and this is fine - gives roughly 3% crossed books, not 1%, to keep it simple.
+
+**AI response:** implemented `--crossed-pct`. While implementing, found a flaw in its own proposal: if every crossing quote is shifted up, at 100% all sources are shifted together and nothing crosses. Changed it so even-numbered sources cross above and odd-numbered below (`cross_above`), and recorded the change in DD-30. Tests: CLI rows, `CrossedPctTest` table, `CrossingLinesMatchTheirTags`, `CrossingQuotesCrossEveryOtherKind`, `CrossedPctAboveHundredThrows`, `BookLog.CrossedPctControlsCrossedBooks` (0, 30, 100). Mutation check: 5 of 5 caught. All presets 410/410, Clang, format, tidy (one complexity warning fixed with an `AssertionResult` helper). Measured real runs: N = 1 gives 2.4% crossed books, 10 gives 26.8%, 50 gives 88.2%, 100 gives 99.9%. Updated README, design.md, requirements §6.4 and §10, DD-30, review log, learnings and time log. Committed and tagged `submission-final-3`; not pushed, awaiting approval.
+**Outcome:** accepted.

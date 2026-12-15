@@ -598,3 +598,19 @@ Not offered as simplest: a shared per-instrument price across sources (state sha
 **Consequence found in implementation:** the narrower offset leaves about 200 possible bids per instrument at 6 decimals, so `DifferentSeedsDifferentStreams` (which required zero equal lines between two seeds) failed with one equal line in 200; it now allows at most 5.
 
 **Reflected in:** `src/sim/quote_generator.cpp`, `tests/unit/sim/quote_generator_test.cpp`, requirements §6.4.1 and §6.4.6, design.md §1 and §11, README demo output.
+
+## DD-30: `--crossed-pct` to produce crossed books on demand (prompts #119–#120)
+
+**Context:** after DD-29 the simulated books are never crossed, so the `crossed` flag is not seen in a demo. The user asked for a command-line option, 1–100, for the probability of crossed prices, and asked for a proposal first (#119).
+
+**AI proposal (#119):** `--crossed-pct N`, default 0. With chance N% a valid line quotes away from the market, its bid above every normal offer. Same plumbing as `--invalid-ratio`; no change in `core`, `engine` logic or the publisher. The random number is drawn only when N > 0, so the default stream is unchanged. N is a per-line chance: a crossing quote stays in the book until that source requotes the instrument, so with three sources N = 1 gives about 3% crossed books. Rejected as not simple: an exact share of crossed books (it needs state shared by the generator threads).
+
+**Options offered:** "`--crossed-pct` as a whole number from 0 to 100, as you described", or "`--crossed-ratio` from 0 to 1, which matches the existing `--invalid-ratio`".
+
+**My decision (#120):** "yes, use --crossed-pct 0-100, go ahead and this is fine - gives roughly 3% crossed books, not 1%, to keep it simple."
+
+**Changed during implementation (AI, flagged to the user):** with every crossing quote shifted up, N = 100 shifts all sources together and nothing crosses. Even-numbered sources now cross above (centre base × 1.0006, bid ≥ base × 1.0005 > every normal offer ≤ base × 1.0004) and odd-numbered sources below (offer ≤ base × 0.9995 < every normal bid ≥ base × 0.9999). Any crossing quote then crosses a normal one, and one above crosses one below. With a single source nothing can cross, as before.
+
+**Measured** (three sources, two instruments, about 59 000 book-log lines each): N = 1 → 2.4% of books crossed, 10 → 26.8%, 50 → 88.2%, 100 → 99.9%.
+
+**Reflected in:** `src/core/cli.cpp`, `src/engine/application.cpp`, `FeedConfig`, `QuoteGenerator`; tests in `cli_test`, `quote_generator_test`, `application_test`; requirements §6.4 and §10, design.md §1 and §11, README.
