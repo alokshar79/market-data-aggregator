@@ -22,6 +22,10 @@ struct FeedConfig {
   double invalid_ratio = 0.0;           ///< Share of invalid lines, in [0, 1].
   std::uint64_t seed = 42;              ///< The application gives source i the seed `seed + i`.
   std::uint64_t max_lines = 0;          ///< Finish after this many lines; 0 = until stopped (Q4).
+  /// Lines per second: the thread sleeps 1 s / rate after each line, so the real rate is a
+  /// little lower. 0 = as fast as the queue takes them (DD-23: added back so `nc` clients can
+  /// keep up). A stop request is seen after the current sleep, so within 1 s / rate.
+  std::uint32_t lines_per_second = 0;
   /// Longest wait in a full-queue push before the stop flag is checked again (§4).
   std::chrono::milliseconds poll_interval{100};
 };
@@ -35,7 +39,8 @@ enum class FeedState : std::uint8_t {
 
 /// The feed-handler thread of one simulated source (requirements §4, §6.4.3).
 ///
-/// It generates feed lines as fast as the ingest queue takes them (no pacing, DD-22), parses
+/// It generates feed lines, at a configured rate or as fast as the ingest queue takes them
+/// (DD-23), parses
 /// them (V-1), validates them against its source id (V-2 to V-6), stamps `recv_ns` and pushes
 /// the valid ones. While the queue is full it waits, so a slow aggregator slows every source
 /// down (backpressure). Each line is counted in Stats::ingest as accepted or rejected.

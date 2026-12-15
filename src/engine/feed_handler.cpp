@@ -98,6 +98,10 @@ void FeedHandler::run() {
   state_.store(FeedState::kRunning);
   std::int64_t last_ts = 0;
   std::uint64_t lines = 0;
+  const auto pause =
+      config_.lines_per_second == 0
+          ? std::chrono::nanoseconds::zero()
+          : std::chrono::nanoseconds(std::chrono::seconds(1)) / config_.lines_per_second;
   while (!stop_.load() && (config_.max_lines == 0 || lines < config_.max_lines)) {
     // Strictly increasing per source, even if the system clock steps back.
     last_ts = std::max(ns_since_epoch(std::chrono::system_clock::now()), last_ts + 1);
@@ -105,6 +109,9 @@ void FeedHandler::run() {
     lines_.store(++lines);
     if (!keep_going) {
       break;
+    }
+    if (pause.count() != 0) {
+      std::this_thread::sleep_for(pause); // Rate control only; correctness does not depend on it.
     }
   }
   state_.store(stop_.load() ? FeedState::kStopped : FeedState::kFinished);
