@@ -1,0 +1,668 @@
+
+❯ We're starting session 9. Read CLAUDE.md (and docs/learnings.md), then
+  docs/roadmap.md and docs/requirements.md. Check git log --oneline and git tag
+  to confirm M0–M8 (and m8.1) are done. Check the last entry in
+  ai-usage/prompt-log.md: log this prompt as the next number. Entry #96 is
+  uncommitted: include it in the M9 docs(ai-usage) commit. Measure AI time and
+  total time for M9 as CLAUDE.md describes (DD-19).
+
+  Start M9 (design documentation and README) as described in roadmap §3. Read
+  the brief in assignment-doc/Home_Assessment.pdf first, especially what it
+  asks the design documentation and README to contain, and make sure every item
+  it asks for is covered.
+
+  Working style (same as M8):
+  - First, an outline only: the sections of docs/design.md with one line each,
+  the README changes, and ALL open questions in one batch, each with your
+  recommendation as the default. Wait for my approval before writing.
+  - Simplest version first. Short sections. No new code.
+  - design.md explains why; requirements.md stays the what. Link to
+  requirements sections, FR/NFR ids and DD ids instead of copying them. Reuse
+  the existing Mermaid diagrams by reference, or copy at most the main one.
+  - Every claim must be true of the code as it is now. Check it against the
+  code and the tests, and name the file or test that backs each claim.
+
+  Scope for docs/design.md:
+  - Architecture and data flow (threads, queues, ownership), and the
+  concurrency model: what is shared, how, and why it is race-free (one line per
+  mechanism).
+  - Key decisions with the alternatives considered and why they were rejected:
+  in-process sources (DD-22), lean TCP publisher (DD-23), ordered conflation
+  (DD-10), mutex MPSC vs lock-free SPSC, the tie rule (DD-16), signals with
+  sigwait (DD-24), the book log (DD-25).
+  - Testing strategy: table tests, scenario tables, wait counters instead of
+  sleeps, tsan, mutation checks (with their results), end-to-end and process
+  tests.
+  - Limitations and known gaps (requirements §12, the open concerns in the
+  review log), production evolution and extension hooks (§11).
+
+  Scope for README:
+  - Prerequisites, build, test (all presets), run, the nc demo, the book log,
+  and the exit codes. A short "where to read next" pointing to design.md,
+  requirements.md and ai-usage/.
+
+  Verification:
+  - Every link and file path in both documents resolves.
+  - Follow the README's commands from a clean git clone into a temporary
+  directory: configure, build and test pass.
+  - Mermaid: no ; in message text.
+
+  Review focus: I will read design.md as an interviewer would. Flag anything
+  you are unsure is true.
+
+● I'll start by reading the project docs and checking the repo state.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Note: #96 (and #97) are already committed, so the pasted "#96 is uncommitted"
+  line is stale; this prompt becomes #98. Now the brief.
+
+  Read 1 file (ctrl+o to expand)
+
+● Now the requirements structure, then the sections design.md will link to.
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● Now the decision list and the review log's open concerns.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Let me read the DDs the design doc must cover, to get the alternatives right.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now some code facts to see what the outline needs to flag.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I have enough for the outline. First, logging this prompt as #98 (the records
+  are kept during the session).
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Everything checks out: tags m0–m8 and m8.1 exist, and 392 tests are
+  registered. One correction to your prompt: #96 and #97 were already committed
+  (ee5d261), so I logged this prompt as #98. Its outcome stays "pending" until
+  you answer.
+
+  Below is the outline only. I haven't written any documents yet.
+
+  docs/design.md (about 200 lines, mostly tables)
+
+  §: 1
+  Section: Purpose and reading map
+  One line: design.md says why, requirements.md says what. A small table maps
+    each item in brief §6 to the section here that covers it.
+  ────────────────────────────────────────
+  §: 2
+  Section: Architecture and components
+  One line: The flowchart from requirements §1, copied. Then one row per
+    component: its area, its thread, what it owns, and the file it lives in.
+  ────────────────────────────────────────
+  §: 3
+  Section: Data flow and lifetime
+  One line: One tick in five steps, linking to the §8 diagram. The shutdown
+    order, linking to the §7 diagram. Why Application declares its members in
+    construction order, so the same order also holds when something throws.
+  ────────────────────────────────────────
+  §: 4
+  Section: Concurrency model
+  One line: One line per shared thing: the MPSC (mutex and condvars), the SPSC
+    (acquire/release plus padding), Stats (relaxed counters, one cache line
+    per writer), the quote books (single owner, no lock), the stop flags, the
+    signal mask and sigwait, and the book log (aggregator thread only). Each
+    line says why it is race-free and names the test that backs it.
+  ────────────────────────────────────────
+  §: 5
+  Section: Key decisions and alternatives
+  One line: One short block per decision: the pipeline itself (DD-5),
+    in-process sources (DD-22), the lean TCP publisher (DD-23), ordered
+    conflation (DD-10), mutex MPSC vs lock-free SPSC (DD-7/DD-20), the tie
+    rule (DD-16), signals with sigwait (DD-24), and the book log (DD-25). Each
+    block covers what was chosen, what was rejected, and why.
+  ────────────────────────────────────────
+  §: 6
+  Section: Assumptions and validation
+  One line: Links to V-1…V-7 in §2.2. Gives the reasons behind the crossed
+    book, the locked quote, last-value-wins, prices as double, and
+    per-instrument seq.
+  ────────────────────────────────────────
+  §: 7
+  Section: Error handling and resources
+  One line: RAII Fd and joined threads, the exit codes, fail fast on start-up,
+    and std::terminate if the aggregator throws (DD-21 Q8).
+  ────────────────────────────────────────
+  §: 8
+  Section: Testing strategy
+  One line: One line per technique with an example test: tables, scenario
+    tables, wait counters, scripted ring, tsan/asan, end-to-end and process
+    tests. Plus a table of mutation results per milestone.
+  ────────────────────────────────────────
+  §: 9
+  Section: Brief's optional extensions: status
+  One line: Done: out-of-order (V-7), backpressure and async consumers. Partly
+    done: logging (stats and the book log). Not done, with the hook for each:
+    stale-quote expiry and benchmarking.
+  ────────────────────────────────────────
+  §: 10
+  Section: Limitations and known gaps
+  One line: §12 by link, plus the review-log concerns that are still open.
+  ────────────────────────────────────────
+  §: 11
+  Section: Production evolution
+  One line: The §11 hooks plus what production would change: a real feed in
+    place of the generator, binary frames, fixed-point prices, fixed-size ids,
+    sharding, a metrics endpoint, per-client conflation, TLS.
+
+  README changes
+
+  - Replace the stale "Status: milestone M1" line.
+  - Add a release build before Run, because the run command uses build/release
+    but the README only builds debug.
+  - Explain all four presets.
+  - Keep the nc demo and add a real captured output sample.
+  - Give the book log its own short subsection with one real captured line.
+  - Add an exit-code table (0, 1, 2).
+  - Add Where to read next: design.md, requirements.md, ai-usage/ and
+    docs/time-log.md. The time log is the brief's "approximate breakdown of time
+    spent".
+
+  Things I'm not sure are true, flagged now
+
+  - §11 stale expiry says "the aggregator wakes on a timer". The thread only
+    uses a timeout while something is waiting to be published. Expiry with no
+    traffic would need a code change, and design.md will say so.
+  - "A lock-free MPSC is a drop-in." push_for is a timed blocking push, so a
+    lock-free queue would still need a way to wait. I'll describe it as the same
+    interface with a new wait mechanism, not a drop-in.
+  - NFR-5 throughput and latency were never measured. The same goes for "batch
+    pop spreads the lock cost". I'll mark both as unmeasured.
+
+  Open questions (my recommendation is the default)
+
+  1. Diagrams: copy only the §1 flowchart and link §7 and §8? Yes.
+  2. DD-5 (the pipeline vs per-instrument locks vs sharding): add it to §5 even
+     though your list leaves it out? Yes. It's the first thing an interviewer
+     will ask about.
+  3. Mutation results: one summary row per milestone (count, caught, survivors
+     and why), linking to §6.3.5, §6.5.6 and §6.6.5? Yes, summary only.
+  4. Open concerns: list only those still open and drop the ones later resolved
+     (for example "TCP undecided" and "no nc demo yet")? Keep the awkward ones,
+     such as most demo books being crossed and the two unexplained intermittent
+     mutation-run failures? Yes to both.
+  5. Stale text elsewhere: the requirements header ("design.md (M6) will
+     cover…", "Status: draft for review"), the outdated §13 time estimate
+     (struck through and marked "changed in review"), and roadmap §2, which
+     leaves out tests/unit/net. Fix them in M9 as one small docs: commit? Yes.
+  6. Real captured output: run the release binary once and paste 2–3 real BBO
+     lines and one book-log line into the README and design.md? Yes. Every
+     sample will be real, none made up.
+  7. Clean-clone check: run all four presets (debug, release, asan, tsan) from a
+     fresh clone in the scratchpad, rather than only debug? All four, run in
+     the background.
+  8. Time breakdown: link to docs/time-log.md and don't repeat it in design.md?
+     Link only.
+  9. Learnings: add M9 learnings only if something is actually learned, rather
+     than adding one just to tick the box? Yes.
+
+  Do you approve this outline with the nine defaults, so I can write
+  docs/design.md and the README changes?
+
+❯ Write docs/design.md and the README changes and
+  Add two more sectons or adjust follwowing two points in some revelant section
+  for design doc -
+
+  1. Add Big O notation complexity for end to end for 1 tick which create BBO
+  with and without Pending Quotes to publish.
+  2. Add Minimum latency in end to end flow because of blocking call with
+  timeout.
+
+● Approved with your two additions. Logging #99 and closing #98, then reading
+  the code the documents will make claims about.
+
+  Read 3 files, ran 1 shell command (ctrl+o to expand)
+
+● Now the constants, the remaining headers, and the test names I'll cite.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the mutation results per milestone, for the summary table.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I have what I need from the code. Now capturing real output from a release
+  build for the README samples.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● My script was wrong: the & put the variable assignment in a background
+  subshell. I'll stop the aggregator I started and rerun as a proper script.
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● Background command "Build release, run demo with nc and book log, capture
+  output" failed with exit code 1
+
+● The stray process has stopped. Running the demo again, this time as a script:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The demo works (exit 0, counters balance). Most books show crossed=1, so I'm
+  checking the generator to describe the cause correctly:
+
+  Searched for 1 pattern, listed 1 directory, ran 2 shell commands (ctrl+o to expand)
+
+● Every claim I'll make about cost, latency and concurrency is now backed by
+  code I've read. A few last details to check:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All confirmed. Writing docs/design.md.
+
+● Write(docs/design.md)
+  ⎿  Wrote 224 lines to docs/design.md
+       1 # Design
+       2
+       3 This document explains **why** the aggregator is built the way i
+         t is. [requirements.md](requirements.md) says **what** it does (
+         FR/NFR/V ids, protocols, pseudocode), and [ai-usage/design-decis
+         ions.md](../ai-usage/design-decisions.md) records every decision
+          (DD-n) with the options offered. Each claim below names the cod
+         e or test that backs it.
+       4
+       5 | The brief (§5–§6) asks for | Section |
+     … +219 lines (ctrl+o to expand)
+
+● I've drafted the write-up and am now correcting several overstatements I found
+  against the code: small-string ids don't allocate, two shared objects were
+  missing from §3, one claim should read "not enforced," and the async-handler
+  alternative needs its source named. · summary
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the README.
+
+● Write(README.md)
+  ⎿  Added 71 lines, removed 12 lines
+       2 
+       3  A C++17 market data aggregation service. Feed handlers generate
+           quotes from several simulated sources inside the application.
+          A single aggregator thread keeps the latest valid quote for eac
+          h source and instrument and computes the best bid and offer for
+           each instrument. A publisher serves the result to clients over
+           TCP on 127.0.0.1 (`SNAPSHOT <instrument>`, `SUBSCRIBE <instrum
+          ent>`).
+       4 
+       5 -> **Status:** in development (milestone M1, build skeleton). Se
+         -e [docs/roadmap.md](docs/roadmap.md) for the plan and [docs/req
+         -uirements.md](docs/requirements.md) for the specification.     
+       5 +> **Status:** feature-complete (milestones M0–M9). Self-review 
+         +(M10) and submission (M12) are next ([docs/roadmap.md](docs/roa
+         +dmap.md)).                                                     
+       6 
+       7  ## Prerequisites
+       8 
+       9  | Tool | Tested with | Notes |
+      10  |---|---|---|
+      11  | Linux | Ubuntu (WSL2), kernel 6.x | Uses POSIX sockets, `poll
+          ` and `sigwait` |
+      12 -| C++17 compiler | GCC 15.2, Clang 21.1 | |                    
+      12 +| C++17 compiler | GCC 15.2, Clang 21.1 | The standard library 
+         +must parse doubles with `std::from_chars` (libstdc++ ≥ 11, libc
+         +++ ≥ 20); configuration stops with a message if not |          
+      13  | CMake | 4.2 (≥ 3.25 required for the presets) | |
+      14  | Ninja | 1.13 | Generator used by the presets |
+      15  | Internet access on first configure | | Downloads GoogleTest 1
+          .15.2 (pinned, SHA-256 checked) |
+      16 +| `nc` (netcat) | | Only for the demo |                        
+      17  | clang-format, clang-tidy | 21.1 | Optional, for formatting an
+          d static analysis |
+      18 
+      19  ## Build and test
+     ...
+       21  ```bash
+       22  cmake --preset debug             # configure into build/debug
+       23  cmake --build --preset debug     # build
+       23 -ctest --preset debug             # run all tests              
+       24 +ctest --preset debug             # run all tests (392)        
+       25  ```
+       26 
+       27  | Preset | Purpose |
+       28  |---|---|
+       29  | `debug` | Day-to-day development |
+       29 -| `release` | Optimised build for running the demo and benchma
+          -rks |                                                         
+       30 -| `asan` | Debug + AddressSanitizer + UndefinedBehaviorSanitiz
+          -er |                                                          
+       30 +| `release` | Optimised build for running the demo |          
+       31 +| `asan` | Debug + AddressSanitizer (with leak detection) + Un
+          +definedBehaviorSanitizer |                                    
+       32  | `tsan` | RelWithDebInfo + ThreadSanitizer (use it for all co
+           ncurrency tests) |
+       33 
+       33 -Every preset uses the same three commands with a different nam
+          -e, for example `cmake --preset tsan && cmake --build --preset 
+          -tsan && ctest --preset tsan`.                                 
+       34 +Every preset uses the same three commands with a different nam
+          +e, for example `cmake --preset tsan && cmake --build --preset 
+          +tsan && ctest --preset tsan`. Each test has a 120 s timeout.  
+       35 
+       35 -To build with Clang instead of GCC, set the compiler in a fres
+          -h build directory:                                            
+       36 +To build with Clang instead of GCC, use a separate build direc
+          +tory:                                                         
+       37  ```bash
+       37 -CXX=clang++ cmake --preset debug --fresh                      
+       38 +CXX=clang++ cmake -S . -B build/clang -G Ninja && cmake --buil
+          +d build/clang                                                 
+       39  ```
+       40 
+       41  ## Run
+       42 
+       43  ```bash
+       44 +cmake --preset release && cmake --build --preset release      
+       45  ./build/release/apps/mda_aggregator --sources SRC_A,SRC_B,SRC_
+           C --instruments EURUSD,GBPUSD \
+       46      --rate 2 --listen 9000
+       47  ```
+       46 -It prints `listening on 127.0.0.1:9000` once it is ready. In o
+          -ther terminals:                                               
+       48 +It prints `listening on 127.0.0.1:9000` once it is ready. `--h
+          +elp` lists every option ([requirements §10](docs/requirements.
+          +md#10-configuration-cli)). `--rate` is lines per second per so
+          +urce; `--rate 0` (the default) runs the sources as fast as the
+          + aggregator takes them, which a terminal `nc` cannot keep up w
+          +ith, so it is disconnected as a slow client (FR-11).          
+       49 +                                                              
+       50 +### The `nc` demo                                             
+       51 +                                                              
+       52 +In other terminals:                                           
+       53  ```bash
+       54  nc localhost 9000      # then type: SNAPSHOT EURUSD
+       49 -nc localhost 9000      # then type: SUBSCRIBE GBPUSD   (stream
+          -s BBO lines until you disconnect)                             
+       55 +nc localhost 9000      # then type: SUBSCRIBE GBPUSD   (stream
+          +s until you disconnect)                                       
+       56  ```
+       51 -Ctrl-C (SIGINT) or SIGTERM shuts down cleanly: the final stats
+          - are printed on stdout and the exit code is 0. A bad command l
+          -ine exits with 2 and the usage text; a start-up failure (such 
+          -as a busy port) exits with 1. `--help` lists every option (req
+          -uirements §10). To see how each best bid and ask is computed, 
+          -add `--book-log book.log`: after every quote it writes every s
+          -ource's bid/ask and the resulting best, marked `changed`, `unc
+          -hanged` or `out_of_order` (FR-17). It slows the aggregator, so
+          - use it with `--rate`. `--rate 0` (the default) runs the sourc
+          -es as fast as the aggregator takes them, which a terminal `nc`
+          - cannot keep up with, so it is disconnected as a slow client (
+          -FR-11).                                                       
+       57 +Output from a real run (`--rate 2`):                          
+       58 +```                                                           
+       59 +> SNAPSHOT EURUSD                                             
+       60 +BBO,6,EURUSD,1.000571,SRC_C,0.999533,SRC_B,1,17973625004267171
+          +33                                                            
+       61 +> SNAPSHOT USDJPY                                             
+       62 +ERR unknown USDJPY                                            
+       63 +> HELLO                                                       
+       64 +ERR bad command                                               
+       65 +> SUBSCRIBE GBPUSD                                            
+       66 +OK SUBSCRIBE GBPUSD                                           
+       67 +BBO,9,GBPUSD,1.25077,SRC_B,1.249057,SRC_C,1,179736250242731406
+          +5                                                             
+       68 +BBO,10,GBPUSD,1.25077,SRC_B,1.249181,SRC_A,1,17973625034277315
+          +83                                                            
+       69 +BBO,11,GBPUSD,1.250925,SRC_C,1.249181,SRC_A,1,1797362503927861
+          +352                                                           
+       70 +```                                                           
+       71 +A `BBO` line is `seq,instrument,bid,bid_src,offer,offer_src,cr
+          +ossed,ts_ns` ([requirements §5.2](docs/requirements.md#52-publ
+          +isher-protocol-client--publisher)). The first line after `OK` 
+          +is the current image. `seq` counts per instrument; a gap means
+          + updates were conflated. `crossed=1` means the best bid from o
+          +ne source is above the best offer from another: valid, and fla
+          +gged rather than hidden. The simulated sources produce it ofte
+          +n ([design §11](docs/design.md#11-limitations-and-known-gaps))
+          +.                                                             
+       72 
+       73 +Ctrl-C (SIGINT) or SIGTERM shuts down cleanly and prints the f
+          +inal counters on stdout:                                      
+       74 +```                                                           
+       75 +accepted 45                                                   
+       76 +rejected.format 0                                             
+       77 +...                                                           
+       78 +processed 45                                                  
+       79 +out_of_order 0                                                
+       80 +emitted 39                                                    
+       81 +published 39                                                  
+       82 +conflated 0                                                   
+       83 +clients 2                                                     
+       84 +slow_clients 0                                                
+       85 +received 39                                                   
+       86 +```                                                           
+       87 +                                                              
+       88 +### The book log                                              
+       89 +                                                              
+       90 +`--book-log book.log` writes one line after every applied quot
+          +e: every source's bid/ask for the instrument, the resulting be
+          +st, and whether the quote `changed` the best, left it `unchang
+          +ed` or was `out_of_order` (FR-17). From the same run:         
+       91 +```                                                           
+       92 +seq=2 EURUSD changed by SRC_C | SRC_B 0.999063/0.999163 | SRC_
+          +C 0.999078/0.999178 | best bid 0.999078 SRC_C, best ask 0.9991
+          +63 SRC_B                                                      
+       93 +seq=3 GBPUSD changed by SRC_B | SRC_A 1.248985/1.24911 | SRC_B
+          + 1.25035/1.250475 | best bid 1.25035 SRC_B, best ask 1.24911 S
+          +RC_A, crossed                                                 
+       94 +```                                                           
+       95 +It is written by the aggregator thread, so it slows the pipeli
+          +ne: use it with `--rate`.                                     
+       96 +                                                              
+       97 +### Exit codes                                                
+       98 +                                                              
+       99 +| Code | When |                                               
+      100 +|---|---|                                                     
+      101 +| 0 | Clean shutdown after SIGINT/SIGTERM, or `--help` |      
+      102 +| 1 | Start-up failure: port in use, a source id the generator
+          + rejects, a book log that cannot be opened |                  
+      103 +| 2 | Bad command line (the message and the usage text go to s
+          +tderr) |                                                      
+      104 +                                                              
+      105  ## Code quality
+      106 
+      107  ```bash
+     ...
+      118  | `apps/` | The `mda_aggregator` executable |
+      119  | `tests/` | GoogleTest suites: `mda_tests` (unit and in-proce
+           ss end-to-end) and `mda_e2e_tests` (runs the `mda_aggregator`
+           binary) |
+      120  | `cmake/` | Sanitizer options and toolchain checks |
+       69 -| `docs/` | Requirements, roadmap, design and time log |      
+      121 +| `docs/` | Design, requirements, roadmap, learnings and time 
+          +log |                                                         
+      122  | `ai-usage/` | AI usage records (prompts, decisions, reviews,
+            transcripts) |
+      123 +                                                              
+      124 +## Where to read next                                         
+      125 +                                                              
+      126 +- [docs/design.md](docs/design.md): architecture, concurrency 
+          +model, decisions and alternatives, testing, limitations.      
+      127 +- [docs/requirements.md](docs/requirements.md): the specificat
+          +ion (FR/NFR/V ids, protocols, diagrams).                      
+      128 +- [ai-usage/](ai-usage/README.md): how AI was used: every prom
+          +pt, every design decision, the review of each milestone, trans
+          +cripts.                                                       
+      129 +- [docs/time-log.md](docs/time-log.md): time spent per milesto
+          +ne.                                                           
+
+● I'll mark the typed lines in the demo, then fix the stale text in requirements
+  and the roadmap (question 5).
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Next, a link check: every relative link and #anchor in the README, design.md,
+  requirements.md and the roadmap, using GitHub's heading-slug rules.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Both new documents resolve cleanly; requirements.md has three hits, two
+  expected and one a real error left over from before this milestone, which I'm
+  now tracking down. · summary
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● I was wrong there: the file was created in tests/unit/ in M7 and never moved,
+  so the requirements path was simply a mistake. Correcting my correction:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Link and path checks pass, and the Mermaid blocks are clean; next I'll run the
+  README's commands from a fresh clone of HEAD, with the new README and
+  design.md copied in, in the background. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● While that runs, I'll draft the AI-usage records. First, the session
+  timestamps for the time log:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Turn 1 ran from 18:49:23 to 18:50:54 UTC, and I'll record the final times once
+  you approve. Next I'm moving to DD-26 and the M9 review-log section, and
+  correcting my M8 note: the offer is the bid plus a fixed 0.01% spread, not an
+  independent draw. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Now the learnings:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● While the clean-clone build runs, I'll proofread design.md once from start to
+  finish.
+
+  Read 1 file (ctrl+o to expand)
+
+● Two proofread fixes are in: bare "§n" references now need to say they point to
+  requirements, since design.md's sections share those numbers, and the
+  unmeasured "a vector beats a tree" claim is being cut. Next I'm listing every
+  § reference. · summary
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● All links resolve. The three remaining hits are intentional: the M9 review log
+  quotes the old wrong path, and mda_feed_sim.cpp appears only as history. The
+  documents are done. Only the clean-clone run is left (debug, release, asan,
+  tsan, Clang), and I'll finish the summary when it completes.
+
+● Background command "Run the README commands from a clean clone, all presets"
+  completed (exit code 0)
+
+  Read 1 file (ctrl+o to expand)
+
+● The clean clone passes everything. Filling in prompt #99's response; its
+  outcome stays pending until you approve.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've written docs/design.md (226 lines) and rewritten the README. Following
+  the README's commands from a fresh clone, debug, release, asan and tsan each
+  pass all 392 tests, and the Clang build passes. Nothing is committed yet.
+
+  docs/design.md follows the approved outline, with your two additions as their
+  own sections:
+  - §4, cost of one tick:
+    - End to end it is O(L + S + C log k), plus one send per subscriber. L is
+      the line length, S the number of sources, C the number of clients and k
+      the subscriptions of one client.
+    - Updating the book is O(S): a linear scan of the sources.
+    - Publishing is O(1) when nothing is pending.
+    - When updates are pending it is O(1 + f), where f is the number of pending
+      updates moved to the ring. That averages out to O(1), because each update
+      is moved only once. Pending updates change when an update leaves, not the
+      cost per tick.
+  - §5, latency from timed waits:
+    - Publisher: its 1 ms poll adds 0–1 ms to every update, because nothing
+      wakes it when the aggregator pushes into the queue.
+    - Aggregator: its 1 ms flush timeout adds up to another 1 ms, but only when
+      updates are waiting and no new quotes arrive.
+    - Feed handlers: their 100 ms timeout adds nothing, because space in the
+      queue wakes them at once.
+    - There is no fixed minimum: the worst case is about 1 ms on the normal path
+      and about 2 ms when updates have been conflated.
+
+  README: a status line, the from_chars and nc prerequisites, a release build
+  before Run (the run command used build/release but nothing built it), real
+  captured output from the nc demo, the stats and the book log, an exit-code
+  table, and "where to read next".
+
+  Other fixes:
+  - Stale text (your question 5): the requirements header, the §13 time estimate
+    (struck through) and the roadmap's test layout.
+  - Old Clang command: the README's Clang command reconfigured build/debug with
+    Clang. It now uses build/clang.
+  - Wrong test-helper path: requirements §6.5.6 had named the test-client header
+    wrongly since M7. The link-check script found it.
+  - M8 review-log concern: it described the generator wrongly. In fact the
+    offset between sources is ten times the bid–offer spread, which is why most
+    demo books are crossed. I corrected it with a strike-through.
+
+  Records: prompts #98 and #99 are in the prompt log, with outcomes left
+  pending. I also added DD-26, an M9 section in the review log, and three
+  learnings.
+
+  Claims to check when you read it as an interviewer:
+  - NFR-5's latency target is probably not met. This comes from reading the
+    code, not from a measurement. design.md says so and proposes a fix: an
+    eventfd that wakes the publisher on push. I recorded it in DD-26 but didn't
+    build it, because you asked for no new code.
+  - "A lock-free MPSC is a drop-in later" (requirements §6, DD-7) overstates it.
+    Our push and pop block, so a lock-free queue would still need a way to
+    wait. design.md says "not a drop-in"; I left requirements §6 as written.
+  - The signal-handler alternative in the decisions table comes from
+    requirements §4, not from DD-24's options. The row says where it comes from.
+  - Stale-quote expiry: requirements §11 says the aggregator "wakes on a timer".
+    Today it only uses a timeout while updates are waiting, so design.md §10
+    says expiry would need that change. design.md §11 also notes that a source
+    that goes silent keeps its last quote in the best price forever.
+  - Mutation counts: 68 mutations across M3–M8 and the book log, 61 caught. Of
+    the other 7, four are equivalent (nothing a test could catch), one is the
+    closed()-after-drain race, and two are gaps we accepted.
+
+  The time log row gets added once you approve. So far the AI time is about 1.5
+  min for the outline turn and about 40 min for this turn so far, which includes
+  a 5-minute timeout I caused with a broken demo command.
+
+  Shall I commit this as docs: add design document and update README, then docs:
+  fix stale text in requirements and roadmap, then docs(ai-usage): record M9,
+  and then tag m9?
+
+❯ yes commit, tag m9 and push
+
+● Logging #100 and getting the timestamps for the time log.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I need to correct something I told you. The session file shows turn 2 took 11
+  min 42 s, not "about 40 min": my estimate was wrong. Writing the records with
+  the measured times:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● M9 is committed, tagged m9 and pushed (main and the tag). It went in as four
+  commits: 0214300 adds design.md and the new README, af5b9c9 fixes the stale
+  text in requirements and the roadmap, 7dcc4fd updates the learnings and time
+  log, and 18badc5 holds the AI-usage records.
+
+  Correction: in my last summary I said this session's AI time so far was "about
+  40 min". That was a guess, and it was wrong. The session file shows the
+  writing turn took 11 min 42 s. I've noted the correction under prompt #99 in
+  the prompt log.
+
+  The time-log row for M9:
+  - AI time: about 16 min.
+  - Total time: 46 min, from 18:49 to 19:35 UTC.
+  - Running total: about 36.3 h wall clock, or about 23.5 h without M7's
+    overnight break.
+
+  Before you end the session, run /export to
+  ai-usage/transcripts/session-09.txt. After that I'll remove personal data from
+  it, check every prompt against the log and commit it, as in earlier sessions.

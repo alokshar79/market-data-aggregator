@@ -788,3 +788,15 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** measured the M9 times from the session file and corrected its earlier guess of the AI time. Added the time-log row, then committed `docs: add design document and update README`, `docs: fix stale text in requirements and roadmap`, `docs: update learnings and time log for M9` and this AI-usage record, tagged `m9` and pushed `main` and the tag.
 **Outcome:** accepted.
+
+### #101 — 2026-12-15 — Session-9 transcript exported
+> exported into ai-usage/transcripts/session-09.txt
+
+**AI response:** checked `session-09.txt` (667 lines): no email addresses, home-directory or temporary paths, user or account names, or session ids, so nothing was removed. All three prompts in it (#98, #99, #100) are in this log. This prompt came after the export, so only this log records it. Asked whether to commit and push the transcript with this entry.
+**Outcome:** accepted (#102).
+
+### #102 — 2026-12-15 — Commit the session-9 transcript and push
+> yes commit the transcript and push
+
+**AI response:** committed `ai-usage/transcripts/session-09.txt` (no personal data found) with prompt-log entries #101 and #102, and pushed `main`. This exchange came after the export, so only this log records it.
+**Outcome:** accepted. This is the last prompt of session 9.
