@@ -32,6 +32,7 @@ target_link_libraries(mda_net PRIVATE mda_warnings)
 
 # The threads (requirements §4, §6.3 to §6.5): only this area combines threads, queues and the core.
 add_library(mda_engine STATIC
+  engine/application.cpp
   engine/aggregator.cpp
   engine/feed_handler.cpp
   engine/publisher.cpp
