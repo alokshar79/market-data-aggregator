@@ -1,17 +1,21 @@
 // Application tests (requirements §6.6.4): the whole pipeline in the test process, on port 0.
+#include "mda/core/book_log.hpp"
 #include "mda/core/cli.hpp"
 #include "mda/core/protocol.hpp"
 #include "mda/core/quote_book.hpp"
 #include "mda/core/stats.hpp"
 #include "mda/engine/application.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <map>
 #include <optional>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -262,6 +266,118 @@ TEST(Application, SpoofSourceThrows) {
   AppConfig config = base_config();
   config.sources = {"SRC_A", "SPOOF"};
   EXPECT_THROW(const Application app(config), std::invalid_argument);
+}
+
+// --- The book log (DD-25) ---------------------------------------------------------------
+
+/// `text` split at every " | ".
+std::vector<std::string> split_fields(const std::string& text) {
+  std::vector<std::string> fields;
+  std::size_t start = 0;
+  for (std::size_t bar = text.find(" | "); bar != std::string::npos;
+       bar = text.find(" | ", start)) {
+    fields.push_back(text.substr(start, bar - start));
+    start = bar + 3;
+  }
+  fields.push_back(text.substr(start));
+  return fields;
+}
+
+/// Recomputes the best from the quotes listed in one book-log line: the best bid must be the
+/// highest listed bid and belong to the named source, the best ask the lowest listed ask, and
+/// "crossed" must appear exactly when the best bid is above the best ask (FR-6).
+::testing::AssertionResult best_is_correct(const std::string& line) {
+  const std::vector<std::string> f = split_fields(line);
+  if (f.size() < 3) {
+    return ::testing::AssertionFailure() << "too few fields: " << line;
+  }
+  std::map<std::string, std::pair<double, double>> quotes; // source -> bid/ask
+  double max_bid = 0.0;
+  double min_ask = 0.0;
+  for (std::size_t i = 1; i + 1 < f.size(); ++i) {
+    std::istringstream in(f[i]);
+    std::string source;
+    double bid = 0.0;
+    double ask = 0.0;
+    char slash = 0;
+    in >> source >> bid >> slash >> ask;
+    quotes[source] = {bid, ask};
+    max_bid = i == 1 ? bid : std::max(max_bid, bid);
+    min_ask = i == 1 ? ask : std::min(min_ask, ask);
+  }
+  std::istringstream best(f.back()); // "best bid P SRC, best ask P SRC[, crossed]"
+  std::string word;
+  std::string bid_src;
+  std::string ask_src;
+  double bid = 0.0;
+  double ask = 0.0;
+  best >> word >> word >> bid >> bid_src >> word >> word >> ask >> ask_src;
+  bid_src.pop_back(); // The ',' after the bid's source.
+  if (!ask_src.empty() && ask_src.back() == ',') {
+    ask_src.pop_back(); // Followed by " crossed".
+  }
+  const bool crossed = f.back().find(", crossed") != std::string::npos;
+  if (bid != max_bid || quotes[bid_src].first != bid || ask != min_ask ||
+      quotes[ask_src].second != ask || crossed != (bid > ask)) {
+    return ::testing::AssertionFailure() << "wrong best: " << line;
+  }
+  return ::testing::AssertionSuccess();
+}
+
+/// Every line has a correct best; the line count matches `processed`, the `changed` lines
+/// `emitted`; the last line per instrument shows the final view.
+::testing::AssertionResult book_log_is_correct(const std::string& path, const Application& app) {
+  std::ifstream in(path);
+  std::uint64_t lines = 0;
+  std::uint64_t changed = 0;
+  std::map<std::string, std::string> last_best; // instrument -> last "best bid ..." field
+  for (std::string line; std::getline(in, line);) {
+    ++lines;
+    if (const ::testing::AssertionResult r = best_is_correct(line); !r) {
+      return r;
+    }
+    std::istringstream header(line);
+    std::string seq;
+    std::string instrument;
+    std::string status;
+    header >> seq >> instrument >> status;
+    changed += status == "changed" ? 1 : 0;
+    last_best[instrument] = split_fields(line).back();
+  }
+  const Stats& s = app.stats();
+  if (lines != s.aggregation.processed.get() || changed != s.aggregation.emitted.get()) {
+    return ::testing::AssertionFailure()
+           << lines << " lines, " << changed << " changed; processed "
+           << s.aggregation.processed.get() << ", emitted " << s.aggregation.emitted.get();
+  }
+  for (const auto& [instrument, best] : last_best) {
+    const QuoteBook* book = app.books().find(instrument);
+    std::string expected = split_fields(format_book(*book, ApplyStatus::BestUnchanged, "")).back();
+    expected.pop_back(); // '\n'
+    if (best != expected) {
+      return ::testing::AssertionFailure()
+             << instrument << ": last " << best << ", final " << expected;
+    }
+  }
+  return ::testing::AssertionSuccess();
+}
+
+TEST(BookLog, EveryLineHasTheCorrectBest) {
+  AppConfig config = base_config();
+  config.max_lines = 300;
+  config.book_log = ::testing::TempDir() + "mda_book_log_test.log";
+  Application app(config);
+  app.start();
+  ASSERT_TRUE(test::spin_until_for([&] { return app.feeds_done(); }, std::chrono::seconds(60)));
+  app.stop();
+  EXPECT_GT(app.stats().aggregation.processed.get(), 0U);
+  EXPECT_TRUE(book_log_is_correct(config.book_log, app));
+}
+
+TEST(BookLog, UnwritablePathThrows) {
+  AppConfig config = base_config();
+  config.book_log = "/nonexistent-dir/book.log";
+  EXPECT_THROW(const Application app(config), std::runtime_error);
 }
 
 } // namespace

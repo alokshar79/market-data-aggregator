@@ -1,5 +1,6 @@
 #include "mda/core/aggregator_core.hpp"
 #include "mda/core/quote.hpp"
+#include "mda/core/quote_book.hpp"
 #include "mda/core/stats.hpp"
 #include "mda/queue/spsc_ring.hpp"
 
@@ -8,6 +9,7 @@
 #include <deque>
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -339,6 +341,31 @@ TEST(AggregatorCoreScriptedRing, AfterBatchFlushUsesSpaceFreedDuringBatch) {
   core.process(b, [&ring](BestQuoteUpdate& u) { return ring.try_push(u); });
   EXPECT_EQ(ring.accepted, (std::vector<std::string>{E}));
   EXPECT_EQ(stats.aggregation.published.get(), 1U);
+}
+
+// The book log (DD-25): the observer sees every quote of the batch, in order, with its book
+// already updated and what apply() did, and the publishing is unchanged.
+TEST(AggregatorCoreObserver, SeesEveryAppliedQuote) {
+  Stats stats;
+  AggregatorCore core(stats);
+  std::vector<std::string> seen;
+  core.set_book_observer(
+      [&seen](const QuoteBook& book, ApplyStatus status, std::string_view source) {
+        seen.push_back(std::string(source) + ' ' + book.instrument() + ' ' +
+                       std::to_string(static_cast<int>(status)) + ' ' +
+                       std::to_string(book.source_count()));
+      });
+  std::vector<BestQuoteUpdate> published;
+  std::vector<Quote> b = {q("A", E, 1.0841, 1.0846, 5), q("B", E, 1.0800, 1.0900, 5),
+                          q("A", E, 1.0842, 1.0846, 4), q("B", G, 1.2701, 1.2705, 1)};
+  core.process(b, [&published](BestQuoteUpdate& u) {
+    published.push_back(u);
+    return true;
+  });
+  EXPECT_EQ(seen, (std::vector<std::string>{"A EURUSD 0 1", "B EURUSD 1 2", "A EURUSD 2 2",
+                                            "B GBPUSD 0 1"}));
+  EXPECT_EQ(published.size(), 2U);
+  EXPECT_EQ(stats.aggregation.processed.get(), 4U);
 }
 
 } // namespace

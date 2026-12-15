@@ -349,6 +349,13 @@ TEST(Process, BusyPortExitsOne) {
   EXPECT_EQ(child.rest_of_stdout(), ""); // Failed before the readiness line.
 }
 
+TEST(Process, UnwritableBookLogExitsOne) {
+  Child child({"--sources", "A", "--instruments", "X", "--listen", "0", "--book-log",
+               "/nonexistent-dir/book.log"});
+  EXPECT_EQ(child.wait_exit(), std::optional<int>(1));
+  EXPECT_NE(child.all_stderr().find("book log"), std::string::npos) << child.all_stderr();
+}
+
 TEST(Process, SpoofSourceExitsOne) {
   Child child({"--sources", "SPOOF", "--instruments", "X", "--listen", "0"});
   EXPECT_EQ(child.wait_exit(), std::optional<int>(1));

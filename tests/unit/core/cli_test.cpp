@@ -50,7 +50,8 @@ AppConfig default_config() {
   if (got.sources != want.sources || got.instruments != want.instruments ||
       got.invalid_ratio != want.invalid_ratio || got.seed != want.seed || got.rate != want.rate ||
       got.port != want.port || got.ingest_capacity != want.ingest_capacity ||
-      got.publish_capacity != want.publish_capacity || got.max_lines != want.max_lines) {
+      got.publish_capacity != want.publish_capacity || got.max_lines != want.max_lines ||
+      got.book_log != want.book_log) {
     return ::testing::AssertionFailure()
            << "got ratio=" << got.invalid_ratio << " seed=" << got.seed << " rate=" << got.rate
            << " port=" << got.port << " ingest=" << got.ingest_capacity
@@ -108,6 +109,8 @@ const std::vector<AcceptCase> kAccepted = {
     {"PublishCapacityLarge", with_required({"--publish-capacity", "1048576"}),
      [](AppConfig& c) { c.publish_capacity = 1048576; }},
     {"MaxLines", with_required({"--max-lines", "1000"}), [](AppConfig& c) { c.max_lines = 1000; }},
+    {"BookLog", with_required({"--book-log", "/tmp/book.log"}),
+     [](AppConfig& c) { c.book_log = "/tmp/book.log"; }},
     {"AllOptions",
      with_required({"--invalid-ratio", "0.5", "--seed", "1", "--rate", "10", "--listen", "9100",
                     "--ingest-capacity", "8", "--publish-capacity", "4", "--max-lines", "3"}),
@@ -195,6 +198,7 @@ const std::vector<RejectCase> kRejected = {
      "--publish-capacity"},
     {"PublishCapacityZero", with_required({"--publish-capacity", "0"}), "--publish-capacity"},
     {"MaxLinesNotNumber", with_required({"--max-lines", "many"}), "--max-lines"},
+    {"BookLogEmpty", with_required({"--book-log", ""}), "--book-log"},
 };
 
 INSTANTIATE_TEST_SUITE_P(Table, CliRejects, ::testing::ValuesIn(kRejected),

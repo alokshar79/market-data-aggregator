@@ -14,6 +14,7 @@ include(GoogleTest)
 add_executable(mda_tests
   unit/smoke_test.cpp
   unit/core/aggregator_core_test.cpp
+  unit/core/book_log_test.cpp
   unit/core/cli_test.cpp
   unit/core/parser_test.cpp
   unit/core/pending_publish_queue_test.cpp
