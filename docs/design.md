@@ -127,6 +127,8 @@ The waits without a timeout add only a wake-up. The aggregator's `pop_batch` whe
 
 The same timers cost idle CPU: the publisher wakes 1000 times a second even with no traffic.
 
+The self-review (M10) lists every latency point on the path, with cause, gain, cost and a recommendation, none implemented: [review-summary.md §6](review-summary.md#6-latency-points-not-implemented). It adds one not covered here: accepted client sockets do not set `TCP_NODELAY`, so Nagle's algorithm can hold a streamed line.
+
 ## 6. Key decisions and alternatives
 
 | Decision | Chosen | Alternatives rejected, and why | Cost accepted |
@@ -212,13 +214,14 @@ The suite has one sleep: `FeedHandlerTest.BlockedQuoteSurvivesPushTimeouts` wait
 - **Most demo books are crossed:** each source's bid is drawn within ±0.1 % of the base price, but the spread is 0.01 %, so one source's bid is often above another's offer. That is valid (V-5) but unrealistic. A narrower offset fixes it.
 - **Two unexplained intermittent failures** in the M8 mutation runs (2 of 10 and 1 of 9). They have not been reproduced since ([requirements §6.6.5](requirements.md#665-mutation-check-results)).
 - **Mutations not caught:** the `closed()`-after-drain race and the timestamp guard (§9).
+- **Found in the self-review (M10) and not fixed** ([review-summary.md](review-summary.md)): `Signals.*` can fail under heavy CPU load because it may signal before any quote is accepted (a test bug, and the probable cause of the M8 intermittent failures above); a half-closed client is dropped; the publisher spins if `accept` hits the fd limit; subscriptions per client are not capped. None is blocking.
 
 ## 12. Production evolution
 
 | Need | Change | What stays |
 |---|---|---|
 | Real feeds | Replace the generator inside `FeedHandler` with a socket or vendor API reader. A binary fixed-size frame instead of text | Parser interface, validation, everything downstream |
-| Latency | An `eventfd` wake-up for the ring (§5); fixed-size ids instead of `std::string`; fixed-point prices | The pipeline shape |
+| Latency | An `eventfd` wake-up for the ring (§5); `TCP_NODELAY` on client sockets; fixed-size ids instead of `std::string`; fixed-point prices. The full list: [review-summary.md §6](review-summary.md#6-latency-points-not-implemented) | The pipeline shape |
 | Throughput | Shard instruments by hash over K aggregators, each with its own queues; batch the lines of one drain per client; an instrument → subscribers index | `QuoteBook`, `PendingPublishQueue` |
 | Stale quotes | Injected clock + TTL (§10) | `QuoteBook` API |
 | Consumers | Per-client conflation instead of disconnect; credit-based flow control; `UNSUBSCRIBE`; TLS and authentication | Protocol commands |

@@ -1,6 +1,6 @@
 # Self-review summary (M10)
 
-This is a review of the whole codebase at tag `m9`, written as a peer review of another engineer's change (brief §9–§10). It covers what was checked, every finding with its classification and the recommended action, and the latency points. **Status: this is the review as reported. No fixes have been applied yet.** The decisions on each finding are recorded in [ai-usage/review-log.md](../ai-usage/review-log.md) (M10) once they are made.
+This is a review of the whole codebase at tag `m9`, written as a peer review of another engineer's change (brief §9–§10). It covers what was checked, every finding with its classification and the recommended action, and the latency points. **Status: this is the review as reported. No fixes were applied** (decided in review, #113): the findings to fix are listed as next steps in the [README](../README.md#submission-status). The decision on each finding is in [ai-usage/review-log.md](../ai-usage/review-log.md#m10-self-review), the latency points in DD-27.
 
 **Verdict: approve with changes.** No blocking issue was found. 15 findings: 4 recommended to fix, 3 to defer and document, 8 rejected with reasons. Separately, 12 latency points were raised, with no code to reduce latency (§5).
 
@@ -74,7 +74,7 @@ This is a review of the whole codebase at tag `m9`, written as a peer review of 
 
 ## 6. Latency points (not implemented)
 
-No code was written to reduce latency. NFR-5 stays **unmeasured**. These points go into a new design.md section, "Latency improvements (not implemented)", with DD-27 recording the recommendation for each.
+No code was written to reduce latency. NFR-5 stays **unmeasured**. DD-27 records the recommendation for each point. ~~These points go into a new design.md section, "Latency improvements (not implemented)".~~ **Changed in review (#113):** this section is the record; design.md §5 and §12 link here.
 
 | # | Cause in the code | Expected gain | Cost or risk | Measure first? | Recommendation |
 |---|---|---|---|---|---|

@@ -2,7 +2,7 @@
 
 A C++17 market data aggregation service. Feed handlers generate quotes from several simulated sources inside the application. A single aggregator thread keeps the latest valid quote for each source and instrument and computes the best bid and offer for each instrument. A publisher serves the result to clients over TCP on 127.0.0.1 (`SNAPSHOT <instrument>`, `SUBSCRIBE <instrument>`).
 
-> **Status:** feature-complete (milestones M0–M9). Self-review (M10) and submission (M12) are next ([docs/roadmap.md](docs/roadmap.md)).
+> **Status:** submitted (milestones M0–M10 and M12; the optional M11 was skipped, DD-28). See [Submission status](#submission-status) for what is incomplete and the next steps.
 
 ## Prerequisites
 
@@ -118,7 +118,7 @@ All targets compile with `-Wall -Wextra -Wpedantic -Werror`.
 | `apps/` | The `mda_aggregator` executable |
 | `tests/` | GoogleTest suites: `mda_tests` (unit and in-process end-to-end) and `mda_e2e_tests` (runs the `mda_aggregator` binary) |
 | `cmake/` | Sanitizer options and toolchain checks |
-| `docs/` | Design, requirements, roadmap, learnings and time log |
+| `docs/` | Design, requirements, roadmap, self-review summary, learnings and time log |
 | `ai-usage/` | AI usage records (prompts, decisions, reviews, transcripts) |
 
 ## Where to read next
@@ -126,4 +126,26 @@ All targets compile with `-Wall -Wextra -Wpedantic -Werror`.
 - [docs/design.md](docs/design.md): architecture, concurrency model, decisions and alternatives, testing, limitations.
 - [docs/requirements.md](docs/requirements.md): the specification (FR/NFR/V ids, protocols, diagrams).
 - [ai-usage/](ai-usage/README.md): how AI was used: every prompt, every design decision, the review of each milestone, transcripts.
+- [docs/review-summary.md](docs/review-summary.md): the self-review (M10): findings classified as blocking or not, rejected findings, latency points.
 - [docs/time-log.md](docs/time-log.md): time spent per milestone.
+
+## Submission status
+
+**Core requirements (brief §2): all met.** Multiple concurrent simulated sources and instruments; latest valid quote per source and instrument; best bid and offer; a TCP consumer interface; validation rules V-1…V-7 documented in [requirements §2.2](docs/requirements.md#22-validation-rules); thread safety, RAII and clean shutdown; 392 automated tests under debug, asan and tsan.
+
+**Optional extensions (brief §3):** out-of-order updates, async consumers and backpressure are done; stale-quote expiry and benchmarking are not (design.md §10). Logging is limited to the stats printout and the book log.
+
+**Known issues found in the self-review, not fixed** ([docs/review-summary.md](docs/review-summary.md); none blocking):
+- `Signals.ExitsZeroAndPrintsStats` can fail on a heavily loaded machine: the test may signal before any quote is accepted (A1). The binary is correct; the test needs to wait for a first `BBO` line.
+- Two sentences in the requirements overstate the design (A2, A3); design.md states the correct position.
+- The publisher drops half-closed clients, spins if `accept` hits the fd limit, and does not cap subscriptions (D1–D3).
+
+**Next steps, in order:**
+1. Fix the flaky test (A1) and the two requirement sentences (A2, A3).
+2. Latency: an `eventfd` wake-up for the publish ring and `TCP_NODELAY` on client sockets (L1, L2), then a benchmark to measure NFR-5, which is still unmeasured.
+3. Stale-quote expiry: an injected clock, a TTL check in the best-price scan and an idle timer in the aggregator (requirements §11).
+4. The deferred publisher robustness items (D1–D3) and the remaining latency points, each after a measurement (DD-27).
+
+**Time:** about 8–10 h was the brief's estimate; the time actually taken, per milestone, is in [docs/time-log.md](docs/time-log.md) (no scope was cut to fit the budget, DD-19).
+
+**Final submission commit:** the commit tagged `submission-final`.
