@@ -2,17 +2,18 @@
 
 A C++17 market data aggregation service. Feed handlers generate quotes from several simulated sources inside the application. A single aggregator thread keeps the latest valid quote for each source and instrument and computes the best bid and offer for each instrument. A publisher serves the result to clients over TCP on 127.0.0.1 (`SNAPSHOT <instrument>`, `SUBSCRIBE <instrument>`).
 
-> **Status:** in development (milestone M1, build skeleton). See [docs/roadmap.md](docs/roadmap.md) for the plan and [docs/requirements.md](docs/requirements.md) for the specification.
+> **Status:** feature-complete (milestones M0–M9). Self-review (M10) and submission (M12) are next ([docs/roadmap.md](docs/roadmap.md)).
 
 ## Prerequisites
 
 | Tool | Tested with | Notes |
 |---|---|---|
 | Linux | Ubuntu (WSL2), kernel 6.x | Uses POSIX sockets, `poll` and `sigwait` |
-| C++17 compiler | GCC 15.2, Clang 21.1 | |
+| C++17 compiler | GCC 15.2, Clang 21.1 | The standard library must parse doubles with `std::from_chars` (libstdc++ ≥ 11, libc++ ≥ 20); configuration stops with a message if not |
 | CMake | 4.2 (≥ 3.25 required for the presets) | |
 | Ninja | 1.13 | Generator used by the presets |
 | Internet access on first configure | | Downloads GoogleTest 1.15.2 (pinned, SHA-256 checked) |
+| `nc` (netcat) | | Only for the demo |
 | clang-format, clang-tidy | 21.1 | Optional, for formatting and static analysis |
 
 ## Build and test
@@ -20,35 +21,86 @@ A C++17 market data aggregation service. Feed handlers generate quotes from seve
 ```bash
 cmake --preset debug             # configure into build/debug
 cmake --build --preset debug     # build
-ctest --preset debug             # run all tests
+ctest --preset debug             # run all tests (392)
 ```
 
 | Preset | Purpose |
 |---|---|
 | `debug` | Day-to-day development |
-| `release` | Optimised build for running the demo and benchmarks |
-| `asan` | Debug + AddressSanitizer + UndefinedBehaviorSanitizer |
+| `release` | Optimised build for running the demo |
+| `asan` | Debug + AddressSanitizer (with leak detection) + UndefinedBehaviorSanitizer |
 | `tsan` | RelWithDebInfo + ThreadSanitizer (use it for all concurrency tests) |
 
-Every preset uses the same three commands with a different name, for example `cmake --preset tsan && cmake --build --preset tsan && ctest --preset tsan`.
+Every preset uses the same three commands with a different name, for example `cmake --preset tsan && cmake --build --preset tsan && ctest --preset tsan`. Each test has a 120 s timeout.
 
-To build with Clang instead of GCC, set the compiler in a fresh build directory:
+To build with Clang instead of GCC, use a separate build directory:
 ```bash
-CXX=clang++ cmake --preset debug --fresh
+CXX=clang++ cmake -S . -B build/clang -G Ninja && cmake --build build/clang
 ```
 
 ## Run
 
 ```bash
+cmake --preset release && cmake --build --preset release
 ./build/release/apps/mda_aggregator --sources SRC_A,SRC_B,SRC_C --instruments EURUSD,GBPUSD \
     --rate 2 --listen 9000
 ```
-It prints `listening on 127.0.0.1:9000` once it is ready. In other terminals:
+It prints `listening on 127.0.0.1:9000` once it is ready. `--help` lists every option ([requirements §10](docs/requirements.md#10-configuration-cli)). `--rate` is lines per second per source; `--rate 0` (the default) runs the sources as fast as the aggregator takes them, which a terminal `nc` cannot keep up with, so it is disconnected as a slow client (FR-11).
+
+### The `nc` demo
+
+In other terminals:
 ```bash
 nc localhost 9000      # then type: SNAPSHOT EURUSD
-nc localhost 9000      # then type: SUBSCRIBE GBPUSD   (streams BBO lines until you disconnect)
+nc localhost 9000      # then type: SUBSCRIBE GBPUSD   (streams until you disconnect)
 ```
-Ctrl-C (SIGINT) or SIGTERM shuts down cleanly: the final stats are printed on stdout and the exit code is 0. A bad command line exits with 2 and the usage text; a start-up failure (such as a busy port) exits with 1. `--help` lists every option (requirements §10). To see how each best bid and ask is computed, add `--book-log book.log`: after every quote it writes every source's bid/ask and the resulting best, marked `changed`, `unchanged` or `out_of_order` (FR-17). It slows the aggregator, so use it with `--rate`. `--rate 0` (the default) runs the sources as fast as the aggregator takes them, which a terminal `nc` cannot keep up with, so it is disconnected as a slow client (FR-11).
+Output from a real run (`--rate 2`; lines starting with `>` are what was typed):
+```
+> SNAPSHOT EURUSD
+BBO,6,EURUSD,1.000571,SRC_C,0.999533,SRC_B,1,1797362500426717133
+> SNAPSHOT USDJPY
+ERR unknown USDJPY
+> HELLO
+ERR bad command
+> SUBSCRIBE GBPUSD
+OK SUBSCRIBE GBPUSD
+BBO,9,GBPUSD,1.25077,SRC_B,1.249057,SRC_C,1,1797362502427314065
+BBO,10,GBPUSD,1.25077,SRC_B,1.249181,SRC_A,1,1797362503427731583
+BBO,11,GBPUSD,1.250925,SRC_C,1.249181,SRC_A,1,1797362503927861352
+```
+A `BBO` line is `seq,instrument,bid,bid_src,offer,offer_src,crossed,ts_ns` ([requirements §5.2](docs/requirements.md#52-publisher-protocol-client--publisher)). The first line after `OK` is the current image. `seq` counts per instrument; a gap means updates were conflated. `crossed=1` means the best bid from one source is above the best offer from another: valid, and flagged rather than hidden. The simulated sources produce it often ([design §11](docs/design.md#11-limitations-and-known-gaps)).
+
+Ctrl-C (SIGINT) or SIGTERM shuts down cleanly and prints the final counters on stdout:
+```
+accepted 45
+rejected.format 0
+...
+processed 45
+out_of_order 0
+emitted 39
+published 39
+conflated 0
+clients 2
+slow_clients 0
+received 39
+```
+
+### The book log
+
+`--book-log book.log` writes one line after every applied quote: every source's bid/ask for the instrument, the resulting best, and whether the quote `changed` the best, left it `unchanged` or was `out_of_order` (FR-17). From the same run:
+```
+seq=2 EURUSD changed by SRC_C | SRC_B 0.999063/0.999163 | SRC_C 0.999078/0.999178 | best bid 0.999078 SRC_C, best ask 0.999163 SRC_B
+seq=3 GBPUSD changed by SRC_B | SRC_A 1.248985/1.24911 | SRC_B 1.25035/1.250475 | best bid 1.25035 SRC_B, best ask 1.24911 SRC_A, crossed
+```
+It is written by the aggregator thread, so it slows the pipeline: use it with `--rate`.
+
+### Exit codes
+
+| Code | When |
+|---|---|
+| 0 | Clean shutdown after SIGINT/SIGTERM, or `--help` |
+| 1 | Start-up failure: port in use, a source id the generator rejects, a book log that cannot be opened |
+| 2 | Bad command line (the message and the usage text go to stderr) |
 
 ## Code quality
 
@@ -66,5 +118,12 @@ All targets compile with `-Wall -Wextra -Wpedantic -Werror`.
 | `apps/` | The `mda_aggregator` executable |
 | `tests/` | GoogleTest suites: `mda_tests` (unit and in-process end-to-end) and `mda_e2e_tests` (runs the `mda_aggregator` binary) |
 | `cmake/` | Sanitizer options and toolchain checks |
-| `docs/` | Requirements, roadmap, design and time log |
+| `docs/` | Design, requirements, roadmap, learnings and time log |
 | `ai-usage/` | AI usage records (prompts, decisions, reviews, transcripts) |
+
+## Where to read next
+
+- [docs/design.md](docs/design.md): architecture, concurrency model, decisions and alternatives, testing, limitations.
+- [docs/requirements.md](docs/requirements.md): the specification (FR/NFR/V ids, protocols, diagrams).
+- [ai-usage/](ai-usage/README.md): how AI was used: every prompt, every design decision, the review of each milestone, transcripts.
+- [docs/time-log.md](docs/time-log.md): time spent per milestone.
