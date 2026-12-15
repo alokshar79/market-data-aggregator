@@ -655,5 +655,23 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 ### #84 — 2026-12-15 — Commit M8
 > yes commit M8
 
-**AI response:** measured M8 from the session file: AI time about 52 min (design 2.8 min, implementation 46.0 min including the background mutation and tsan runs the AI waited on, commit about 3 min up to the time-log commit), total 2 h 43 min wall clock (14:42:17 → 17:24:58 UTC). Committed M8 as six commits: the §6.6 design, the `core` changes, `Application` and `main`, the tests, learnings/README/time log, and this AI-usage record (with entry #81). Each code commit was built and tested on its own in a temporary worktree. No tag and no push.
+**AI response:** measured M8 from the session file: AI time about 52 min (design 2.8 min, implementation 46.0 min including the background mutation and tsan runs the AI waited on, commit about 3 min up to the time-log commit; corrected in #86 to about 51 min, the commit turn measuring 1.8 min), total 2 h 43 min wall clock (14:42:17 → 17:24:58 UTC). Committed M8 as six commits: the §6.6 design, the `core` changes, `Application` and `main`, the tests, learnings/README/time log, and this AI-usage record (with entry #81). Each code commit was built and tested on its own in a temporary worktree. No tag and no push.
 **Outcome:** accepted.
+
+### #85 — 2026-12-15 — Tag m8 and push
+> yes tag m8 and push
+
+**AI response:** tagged `m8` on `dee40f0` and pushed `main` and the tag. This entry is not committed yet; it goes in with the session-8 transcript.
+**Outcome:** accepted.
+
+### #86 — 2026-12-15 — Transcript exported
+> exported into ai-usage/transcripts/session-08.txt
+
+**AI response:** checked `session-08.txt`. One home-directory path (an IDE notice) was replaced with `<repo>/`. No emails, account or organization ids, user names, session ids or temporary paths. Prompts #82–#85 are all in it (#81 was in session 7's chat but after its export, and is logged). Corrected M8's AI time in the time log: the commit turn measured 1.8 min (17:24:58 → 17:26:45), so ~51 min, not ~52. This prompt came after the export, so only this log records it. Asked whether to commit and push the transcript with entries #85 and #86 and the correction.
+**Outcome:** accepted (#87).
+
+### #87 — 2026-12-15 — Commit the session-8 transcript and push
+> yes commit the transcript and push
+
+**AI response:** committed `ai-usage/transcripts/session-08.txt` (one local path replaced, no other personal data) with prompt-log entries #85 to #87 and the corrected M8 AI time in the time log, and pushed `main`. This exchange came after the export, so only this log records it.
+**Outcome:** accepted. This is the last prompt of session 8.
