@@ -83,11 +83,11 @@ Stateful rules, checked in the aggregator (they need the stored state):
 ### 2.4 Publication and external access
 | ID | Requirement |
 |---|---|
-| FR-9 | The publisher listens on a configurable TCP port (default 9000) and supports several clients at once. A client can use both commands, and can subscribe to several instruments on one connection. |
+| FR-9 | The publisher listens on a configurable TCP port (default 9000) ~~on any interface~~ **on 127.0.0.1 (changed in review, DD-23)** and supports several clients at once. A client can use both commands, and can subscribe to several instruments on one connection. |
 | FR-10 | ~~`SNAPSHOT` of all instruments and `GET <instrument>`~~ **Removed in review:** not a real-world requirement. It is replaced by the per-instrument commands in FR-11 and FR-16. |
-| FR-11 | `SUBSCRIBE <instrument>` sends the instrument's current image (if there is one) and then streams every aggregated update for it. Subscribing to an instrument that has not been seen yet is allowed; data starts when the instrument first appears. A **slow subscriber** whose output buffer goes over its limit (default 1 MiB) is disconnected; it must never slow down the aggregator. |
+| FR-11 | `SUBSCRIBE <instrument>` sends the instrument's current image (if there is one) and then streams every aggregated update for it. Subscribing to an instrument that has not been seen yet is allowed; data starts when the instrument first appears. A **slow subscriber** ~~whose output buffer goes over its limit (default 1 MiB)~~ **to which a line cannot be sent at once in full (the send would block or is partial, so the kernel's socket send buffer is the limit; changed in review, DD-23)** is disconnected; it must never slow down the aggregator. |
 | FR-12 | ~~Snapshot file~~ **Removed in review.** |
-| FR-13 | Counters (accepted, rejected per rule, out-of-order, conflated, clients) are kept in `Stats` and printed by `main` at shutdown. They are not exposed through a client command, because clients only have the two commands. |
+| FR-13 | Counters (accepted, rejected per rule, out-of-order, conflated, clients, slow-client disconnects) are kept in `Stats` and printed by `main` at shutdown. They are not exposed through a client command, because clients only have the two commands. |
 | FR-16 | `SNAPSHOT <instrument>` returns the instrument's latest aggregated image once (`ERR unknown` if it has never been seen). The connection stays open for more commands. |
 
 ### 2.5 Lifecycle
@@ -115,9 +115,9 @@ Stateful rules, checked in the aggregator (they need the stored state):
 | Thread | Count | Owns | Blocks on | Wakes / exits when |
 |---|---|---|---|---|
 | **main** | 1 | config, every component object, signal mask | `sigwait()` for SIGINT/SIGTERM | A signal arrives → runs the shutdown sequence (§7) and joins all threads |
-| **FeedHandler** | 1 per source | its quote generator (DD-22) | `push_for()` in 100 ms slices while the ingest queue is full, so the stop flag is checked | It sees the stop flag (`request_stop()`), or it has made `max_lines` lines (§6.4.3) |
+| **FeedHandler** | 1 per source | its quote generator (DD-22) | `push_for()` in 100 ms slices while the ingest queue is full, so the stop flag is checked; with a rate, a sleep of `1 s / rate` after each line (DD-23 Q7) | It sees the stop flag (`request_stop()`), or it has made `max_lines` lines (§6.4.3) |
 | **Aggregator** | 1 | every `QuoteBook` (single owner, **no locks**), the **pending-publish queue** (§6.1) | `pop_batch()` while the ingest queue is empty. If the pending-publish queue is not empty, it waits with a 1 ms timeout instead, so the backlog is flushed even when no ticks arrive | The ingest queue is **closed and drained** and the pending-publish queue is empty |
-| **Publisher** | 1 | the listening socket, client sockets, output buffers, the latest-view cache | `poll()` on its sockets (1 ms timeout, then drains the SPSC queue) | The aggregator has finished, the SPSC queue is empty, and the final flush is done |
+| **Publisher** | 1 | the listening socket, client sockets, ~~output buffers~~ input buffers, the latest-view cache (no output buffers: each line is sent at once or the client is dropped, DD-23) | `poll()` on its sockets (1 ms timeout, then drains the SPSC queue) | The ring is closed and a drain after reading `closed()` comes back empty (§6.2.2), or `stop()` was called on a ring that was never closed (§6.5.3) |
 
 **Signals:** main blocks SIGINT/SIGTERM **before** starting any thread, so every thread inherits the mask and only main receives the signal, through `sigwait`. No async signal handlers are needed.
 
@@ -149,6 +149,7 @@ The client sends one command per line. Responses are lines. Only two commands ex
                       < BBO,... (stream of updates, until disconnect)
 > anything else       < ERR bad command
 ```
+Details (decided in review, DD-23 Q2–Q4): commands are upper case with exactly one space, and the instrument must pass the V-2 id rule (`SUBSCRIBE EUR/USD` gets `ERR bad command`). A trailing `\r` is ignored (telnet) and empty lines are ignored (`nc`). A client that sends more than 64 bytes without `\n` is disconnected. `SUBSCRIBE` to an instrument already subscribed replies `OK` and the image again, but the stream is not doubled. A client that cannot take a whole line at once is disconnected (FR-11); its last line may be cut short.
 `seq` is a **per-instrument** sequence number. The aggregator increments it every time it computes a new best bid/offer for the instrument. A subscriber sees `seq` increase in steps of 1, unless updates were conflated (§6.1); a gap means intermediate values were replaced by later ones.
 
 ---
@@ -675,6 +676,7 @@ struct FeedConfig {
   double invalid_ratio = 0.0;
   std::uint64_t seed = 42;                  // the application gives source i the seed seed + i
   std::uint64_t max_lines = 0;              // finish after this many lines; 0 = until stopped (Q4)
+  std::uint32_t lines_per_second = 0;       // added in M7 (DD-23 Q7): sleep 1 s / rate per line; 0 = unpaced
   std::chrono::milliseconds poll_interval{100};   // longest push_for wait before the stop flag is seen
 };
 
@@ -720,6 +722,7 @@ run():                                            # feed-handler thread
     keep_going = handle_line(generator_.next(last_ts).text)   # the tag is only for the tests
     lines_ = ++lines
     if not keep_going: break                     # stopping while the queue was full
+    if rate > 0: sleep_for(1 s / rate)           # added in M7 (DD-23 Q7)
   state_ = stop_ ? kStopped : kFinished
 
 handle_line(text):                                # Stats updated per line (changed in review)
@@ -738,7 +741,7 @@ push_until_stopped(quote):                        # waits while the queue is ful
       kClosed:  request_stop(); return false      # closed under us: nothing more to do
       kTimeout: if stop_: return false            # the quote was never accepted: dropped (Q1)
 ```
-**No pacing (changed in review, DD-22):** a source generates as fast as the ingest queue takes its lines, so the queue is usually full and the sources run at the aggregator's speed. A fixed rate can be added later with one sleep per line.
+~~**No pacing (changed in review, DD-22):** a source generates as fast as the ingest queue takes its lines, so the queue is usually full and the sources run at the aggregator's speed. A fixed rate can be added later with one sleep per line.~~ **Changed in review (M7, DD-23 Q7):** with `lines_per_second` > 0 the handler sleeps `1 s / rate` after each line (so the real rate is a little lower), so that `nc` subscribers keep up. 0 keeps the unpaced behaviour. A stop request is seen after the current sleep, within `1 s / rate`.
 
 Why it is correct:
 - **Backpressure (§6):** while `push_until_stopped` waits, the source generates nothing, so a full ingest queue slows every source down to the aggregator's speed. No accepted update is dropped while running.
@@ -825,6 +828,262 @@ All of these run under the `debug`, `asan` and `tsan` presets. **Mutation check*
 **Implementation notes** (flagged for review): the handler parses into an `std::optional` and checks it before validating, so clang-tidy can follow the optional access. The `push_for` retry has a `NOLINTNEXTLINE(bugprone-use-after-move)` with its reason: `push_for` moves only on success.
 
 
+### 6.5 Publisher design (M7, decided in review: DD-23)
+
+M7 connects the publish ring (`SpscRing<BestQuoteUpdate>`, M4), which the aggregator fills and closes (M5), to TCP clients. The design and every recommendation in §6.5.5 were approved unchanged (#76); Q7 was answered by adding a rate to the feed handlers now. **Decided in review (#71–#74, DD-23):** keep the TCP publisher of FR-9, FR-11 and FR-16, written in its simplest form. Two alternatives were considered and not chosen: an in-process publisher (a latest-view cache with `snapshot()` and a bounded queue per subscriber), and the full specification with an output buffer per client.
+
+**The main simplification: no output buffer per client.** Every line goes out with one non-blocking `send(MSG_DONTWAIT | MSG_NOSIGNAL)`. A send that would block, or that sends only part of the line, means the client is slow, so it is disconnected at once. The kernel's socket send buffer is the slow-client limit, which replaces FR-11's 1 MiB buffer (changed in review). That removes the buffer, the partial-write bookkeeping and `POLLOUT` handling.
+
+| Class / function | Area | Threads | Role |
+|---|---|---|---|
+| `parse_command`, `format_bbo` | `core` (`protocol.hpp/.cpp`) | none, no I/O | The §5.2 protocol as pure functions: one command line in, one `BBO` line out |
+| `is_valid_id` | `core` (`validation.hpp`) | none | The V-2 id rule, now public, so commands use the same rule as the feed (Q3) |
+| `Fd` | `net` (`fd.hpp`, header-only) | none | RAII owner of one file descriptor; move-only |
+| `listen_tcp`, `accept_client`, `local_port`, `send_line` | `net` (`tcp.hpp/.cpp`) | none | Thin POSIX wrappers. They know nothing about quotes |
+| `Publisher` | `engine` (`publisher.hpp/.cpp`) | 1 | Owns the listening socket, the clients and the latest-view cache. One `poll` loop: accept, read commands, drain the ring |
+
+**Dependencies:** `net` → nothing in `mda`. `engine` → `core`, `queue`, `net`. `core` stays free of I/O (NFR-6): the protocol is text in, text out.
+**CMake:** `mda_core` adds `core/protocol.cpp`. A new static library `mda_net` (`net/tcp.cpp`) has no dependency on `mda_core`. `mda_engine` adds `engine/publisher.cpp` and links `mda_net`. Tests stay in `mda_tests` and use loopback sockets on port 0.
+
+#### 6.5.1 `core`: the protocol
+
+```cpp
+struct Command {
+  enum class Kind : std::uint8_t { kSnapshot, kSubscribe, kEmpty, kBad };
+  Kind kind = Kind::kBad;
+  std::string instrument;              // set for kSnapshot and kSubscribe
+};
+
+/// One line without its '\n'. A single trailing '\r' is ignored (nc, telnet). "SNAPSHOT <id>" or
+/// "SUBSCRIBE <id>": upper case, one space, an id that passes V-2. An empty line is kEmpty,
+/// anything else kBad (Q2, Q3).
+Command parse_command(std::string_view line);
+
+/// "BBO,<seq>,<instrument>,<bid>,<bid_src>,<offer>,<offer_src>,<crossed 0|1>,<ts_ns>\n" (§5.2).
+/// Prices are written with std::to_chars (shortest form that reads back as the same double,
+/// locale-independent, like the parser).
+std::string format_bbo(const BestQuoteUpdate& update);
+
+bool is_valid_id(std::string_view id) noexcept;   // V-2, moved out of validate() (Q3)
+```
+
+#### 6.5.2 `net`: RAII descriptor and TCP helpers
+
+```cpp
+class Fd {                                    // owns one descriptor; close() in the destructor
+public:
+  Fd() noexcept = default;                    // empty: get() == -1
+  explicit Fd(int fd) noexcept;
+  Fd(Fd&&) noexcept; Fd& operator=(Fd&&) noexcept;   // the source is left empty
+  Fd(const Fd&) = delete; Fd& operator=(const Fd&) = delete;
+  ~Fd();
+  int get() const noexcept;
+  explicit operator bool() const noexcept;    // get() >= 0
+};
+
+/// A non-blocking socket listening on 127.0.0.1:port (port 0 = any free port), SO_REUSEADDR.
+/// Throws std::system_error (bad port, port in use), so the application fails fast (FR-15).
+Fd listen_tcp(std::uint16_t port);
+std::uint16_t local_port(const Fd& socket);   // the port actually bound (tests use port 0)
+/// Accepts one pending connection as a non-blocking socket; an empty Fd if none is pending.
+Fd accept_client(const Fd& listener);
+/// One send(MSG_DONTWAIT | MSG_NOSIGNAL). True only if the whole line was sent. False if it
+/// would block, was partial, or the peer has gone (EPIPE, ECONNRESET): no SIGPIPE either way.
+bool send_line(const Fd& socket, std::string_view line);
+```
+
+#### 6.5.3 `engine`: `Publisher`
+
+```cpp
+class Publisher {
+public:
+  static constexpr std::chrono::milliseconds kPollInterval{1};    // §4
+  static constexpr std::size_t kMaxCommandLength = 64;             // "SUBSCRIBE " + 32-char id fits
+
+  /// Opens the listening socket now, so a bad or busy port fails before any thread starts (FR-15).
+  /// `in` and `stats` must outlive the publisher (§4, Ownership).
+  Publisher(SpscRing<BestQuoteUpdate>& in, Stats& stats, std::uint16_t port);
+  ~Publisher();                         // calls stop()
+  // Not copyable, not movable: the thread uses `this`.
+
+  void start();                         // std::logic_error if already started
+  void stop();                          // see Q1; idempotent; no-op if never started
+  std::uint16_t port() const noexcept;  // the bound port (useful with port 0)
+
+private:
+  struct Client {
+    Fd fd;
+    std::string input;                  // bytes received, not yet a whole line
+    std::set<std::string> subscriptions;
+  };
+  void run();
+  void accept_new();
+  bool read_commands(Client& client);   // false: drop the client
+  bool handle(Client& client, const Command& command);
+  std::size_t drain_ring();             // returns how many updates were popped
+
+  SpscRing<BestQuoteUpdate>& in_;
+  Stats& stats_;
+  Fd listener_;
+  std::uint16_t port_;
+  std::vector<Client> clients_;                          // thread only, once started
+  std::unordered_map<std::string, std::string> latest_;  // instrument -> its last BBO line (Q5)
+  std::atomic<bool> stop_{false};
+  bool started_ = false;
+  std::thread thread_;                  // last member
+};
+```
+
+```
+run():                                            # publisher thread
+  loop:
+    poll(listener_ + every client fd, POLLIN, kPollInterval)
+    for each client with POLLIN (or POLLHUP/POLLERR):
+      if not read_commands(client): mark dropped
+    if listener_ readable: accept_new()           # all pending; stats.clients++ each
+                                                  # (after the reads: pollfds match clients_ by index)
+    s = stop_.load(acquire)                       # Q1: read before closed()
+    c = in_.closed()                              # §6.2.2: read closed() BEFORE the last drain
+    n = drain_ring()
+    remove dropped clients                        # read or send failures; their Fd closes (RAII)
+    if c ? n == 0 : s: break                      # closed and drained, or abandoned (Q1)
+  clients_.clear()                                # every client Fd closes (RAII): clients see EOF
+                                                  # listener_ closes in ~Publisher
+
+read_commands(client):
+  r = recv(client.fd, 4 KiB buffer)
+  if r == 0 or (r < 0 and errno not EAGAIN/EINTR): return false          # peer has gone
+  client.input += bytes
+  for each complete line in client.input (up to '\n'):
+    if not handle(client, parse_command(line)): return false
+  keep the unfinished tail in client.input
+  if client.input.size() > kMaxCommandLength: return false               # Q2: no '\n' in sight
+  return true
+
+handle(client, cmd):                              # every reply goes through send_line
+  kEmpty:     return true                         # Q2
+  kBad:       return send_line("ERR bad command\n")
+  kSnapshot:  return send_line(latest_[i] if known, else "ERR unknown <i>\n")   # FR-16
+  kSubscribe: client.subscriptions.insert(i)                             # a set: twice is harmless (Q4)
+              return send_line("OK SUBSCRIBE <i>\n") and (i unknown or send_line(latest_[i]))   # FR-11
+
+drain_ring():
+  n = 0
+  while in_.try_pop(u):
+    line = format_bbo(u); latest_[u.instrument] = line; ++n
+    for each client subscribed to u.instrument:   # a scan of clients_ (Q6)
+      if not send_line(client.fd, line):
+        mark dropped; stats.slow_clients++        # NFR-4, FR-11: disconnected, never waited for
+  stats.received += n
+  return n
+
+stop():                                           # main thread (or the destructor)
+  if not thread_.joinable(): return
+  stop_.store(true, release); thread_.join()
+```
+
+Why it is correct:
+- **The aggregator is never slowed (NFR-4):** the only thing the aggregator shares with the publisher is the ring. The publisher never waits on a client: every socket call is non-blocking, and a client that cannot take a line is dropped. If the publisher itself fell behind, the ring would fill and the aggregator would conflate (§6.1), not block.
+- **One slow client does not slow the others:** sends are non-blocking, so a slow client costs one failed `send` before it is dropped.
+- **Image, then stream, in `seq` order:** one thread does everything. A `SUBSCRIBE` is handled between two ring drains, so the client gets `OK`, the image (the last update drained), then every later update for that instrument in ring order. The ring keeps the aggregator's order (§6.1), so `seq` increases, with gaps only from conflation.
+- **Shutdown drains everything (§7):** `closed()` is read before the drain that must come back empty (§6.2.2), so every update pushed before `close()` is sent to its subscribers before the thread ends. Then every socket closes (RAII), and clients see EOF.
+- **`stop()` cannot lose updates in the §7 order (Q1):** main calls `publisher.stop()` after `aggregator.stop()` has returned, so `close()` happened-before `stop_ = true`. A loop pass that sees `s == true` therefore also sees `c == true`, and keeps draining until a drain comes back empty. `s` only ends the loop when the ring was never closed (a test, or unwinding after an error).
+- **No SIGPIPE:** `MSG_NOSIGNAL` on every send. A client that has gone is noticed on its next `recv` (0) or `send` (`EPIPE`).
+- **Shared state:** the sockets, `clients_` and `latest_` are used only by the publisher thread once it starts. `start()` happens-before the thread. `port_` is set in the constructor. `stop_` is atomic. `Stats` as in §6.3.1.
+- **A slow client's last line may be cut short:** a partial send leaves part of a line on the wire before the close. The client sees a truncated line, then EOF. That is acceptable for a client we are disconnecting.
+
+**`Stats::publication`** gets two counters: `slow_clients` (disconnected because a send would block) and `received` (updates popped from the ring). After shutdown, `received == aggregation.published`: M8's end-to-end test can check that nothing was lost between aggregator and publisher.
+
+#### 6.5.4 Changes to other sections
+
+Applied with this draft, because they follow from the decision itself (#74):
+
+| Where | Change |
+|---|---|
+| FR-9 | Listens on **127.0.0.1** (changed in review; was any interface, which §12 already ruled out). |
+| FR-11 | Slow subscriber: ~~output buffer over its limit (default 1 MiB)~~ **a send that would block or is partial** (the kernel's send buffer is the limit). Changed in review. |
+| FR-13 | Counters add slow-client disconnects. |
+| §4 Publisher row | Owns the listening socket, client sockets, input buffers and the latest-view cache; **no output buffers**. Exits when the ring is closed and drained. |
+| §7 diagram | "flush client buffers, close sockets" becomes "close sockets" (nothing is buffered). |
+| §8 diagram | "append to buffers of subscribers, send()" becomes "send() to each subscriber; would block → disconnect". |
+| §12 | A slow client's last line may be cut short; one `send` per line per subscriber (batching per client is the throughput upgrade). |
+| Roadmap M7 | Deliverables as in this section. |
+
+Applied after approval (#76): §5.2 (CR, empty lines, line limit, id rule in commands, repeated `SUBSCRIBE`); §6.4.3 and §10 (the feed-handler rate, Q7).
+
+#### 6.5.5 Open questions (decided in review: all recommendations accepted, Q7 changed, #76)
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| Q1 | How does `stop()` end the thread? | (a) the loop ends by itself when the ring is closed and drained. `stop()` also sets a flag, which ends the loop only if the ring is not closed (`c ? n == 0 : s`); (b) `stop()` only joins, and the loop ends only on closed and drained | **(a).** In the §7 order both behave the same: everything is drained. (b) hangs `stop()` and the destructor whenever the ring is never closed (a test without an aggregator, or `Application` unwinding after an error). It is the same reason as `push_for` in DD-22 Q1. |
+| Q2 | Odd input lines | (a) strip one trailing `\r`; ignore empty lines; a client that sends more than 64 bytes without `\n` is disconnected; (b) treat all of them as `ERR bad command` and keep reading | **(a).** `nc` sends a blank line when you press Enter twice, and telnet ends lines with `\r\n`, so both would get errors under (b). A 64-byte line cannot be a valid command, and discarding up to the next `\n` would need resynchronisation code. |
+| Q3 | Which instrument ids does a command accept? | (a) the V-2 rule, through a new public `is_valid_id()` that `validate()` also uses; (b) any non-empty word | **(a).** The same rule on both sides. `SUBSCRIBE EUR/USD` gets `ERR bad command` instead of a subscription that can never receive data. Commands are case-sensitive, with exactly one space, as §5.2 writes them. |
+| Q4 | `SUBSCRIBE` twice to the same instrument | (a) idempotent: `OK` and the image again, but one stream (subscriptions are a set); (b) `ERR already subscribed` | **(a).** No new reply in the protocol, and a client can use it to get the image again. |
+| Q5 | What does the latest-view cache hold? | (a) the formatted `BBO` line per instrument; (b) the `BestQuoteUpdate` | **(a).** The cache is used only to send that line (`SNAPSHOT`, the image after `SUBSCRIBE`). Each update is formatted once and the same string is sent to every subscriber. |
+| Q6 | Finding an instrument's subscribers | (a) scan every client's set for each update; (b) an index `instrument → clients` | **(a).** A handful of clients in this application; (b) must be kept in step when clients go. It is the upgrade if there are many clients. |
+| Q7 | Demo with unpaced sources (DD-22) | (a) decide in M8: the sources generate as fast as the aggregator takes them, so an `nc` printing to a terminal is likely to be disconnected as slow; a per-source rate (one sleep per line) would fix it; (b) do something in M7 | ~~**(a).**~~ **Changed in review (#76): (b), done in M7.** `FeedConfig::lines_per_second` (0 = unpaced): the feed handler sleeps `1 s / rate` after each line, "so nc clients can survive". The publisher's behaviour is unchanged: a client that cannot keep up is still cut off. |
+
+#### 6.5.6 Tests (`mda_tests`, loopback sockets on port 0)
+
+**How the tests avoid sleeps.** The test thread is the ring's producer, and the publisher runs its real thread on port 0. A small blocking test client (`tests/unit/engine/test_client.hpp`) connects and has `send_line`, `read_line` and `wait_closed`, all of which `poll` with a 10 s deadline that fails the test instead of hanging it. Ordering comes from the protocol, not from timing:
+- After `OK SUBSCRIBE X`, the subscription exists, so anything pushed after that reaches the client.
+- Before a `SNAPSHOT`, the test spins until `stats.publication.received` reaches the number of updates pushed. The publisher updates the cache before it adds to the counter, and the same thread handles the `SNAPSHOT` afterwards, so the cache is up to date.
+
+`core/protocol_test.cpp` (tables, named rows):
+- `ParseCommandTest`: `Snapshot`, `Subscribe`, `TrailingCrIgnored`, `EmptyLine`, `CrOnlyIsEmpty`, `LowerCaseVerb`, `MissingInstrument`, `TwoSpaces`, `TrailingSpace`, `ExtraWord`, `UnknownVerb`, `BadIdCharacter`, `IdTooLong` (33), `IdAtLimit` (32).
+- `FormatBboTest`: `Plain`, `Crossed`, `LargeSeqAndTimestamp`; plus `PricesReadBack` (format, then parse the prices back with `from_chars`: equal doubles).
+- `IsValidIdTest` is covered by the existing V-2 rows in `validation_test.cpp`, which now go through `is_valid_id`.
+
+`net/tcp_test.cpp`: `ListenOnPortZeroGivesAPort`; `PortInUseThrows`; `FdClosesOnDestruction` (`fcntl(F_GETFD)` then fails with `EBADF`); `FdMoveLeavesSourceEmpty`; `AcceptWithNothingPendingIsEmpty`; `SendLineToClosedPeerReturnsFalse` (no SIGPIPE: the test process would die).
+
+`engine/publisher_test.cpp` (real ring, thread and sockets):
+- `SnapshotTest` (table): `KnownInstrument` (the `BBO` line of the last update), `UnknownInstrument` (`ERR unknown USDJPY`), `LatestOfSeveralUpdates`, `ConnectionStaysOpen` (two snapshots on one connection).
+- `SubscribeGivesImageThenOnlyItsUpdates`: EURUSD seq 1 pushed and received. `SUBSCRIBE EURUSD` gives `OK`, then the seq 1 image. Then GBPUSD 1, EURUSD 2, GBPUSD 2, EURUSD 3 are pushed, and the client reads exactly EURUSD 2, 3, in order, with no GBPUSD. Then a final `SNAPSHOT GBPUSD` on the same connection gets GBPUSD 2, which shows the connection still takes commands and that no GBPUSD line was in between.
+- `SubscribeBeforeInstrumentExists`: `SUBSCRIBE USDJPY` gives only `OK`. The first update pushed afterwards is the next line.
+- `SeveralClientsAndInstruments` (FR-9): A subscribes to EURUSD; B subscribes to EURUSD and GBPUSD on one connection. Each gets exactly its instruments, in order.
+- `BadCommandKeepsConnection`: `HELLO` gives `ERR bad command`, then a valid `SNAPSHOT` works. The variants are in the parser table.
+- `CommandsSplitAndJoined`: two commands in one `send` get two replies. Then `"SNAPSHOT GBPUSD\nSNAP"` in one send: its reply proves the publisher has read the whole chunk, including the unfinished `SNAP`, before `"SHOT EURUSD\n"` is sent, so the second read must complete the kept tail. *Changed during implementation:* the planned version (one command over two plain sends) passed even with the tail discarded, because the kernel merged the halves.
+- `TooLongLineDisconnects`: 65 bytes without `\n` → EOF.
+- `SlowClientDisconnectedOthersKeepReceiving` (FR-11, NFR-4): the slow client sets a 4 KiB `SO_RCVBUF` before connecting, subscribes to EURUSD and never reads. A fast client subscribes to EURUSD and reads on a helper thread. The test pushes updates until `slow_clients == 1` (10 s deadline), then a final marker update. The fast client gets every update in `seq` order with no gap, up to the marker. The slow client sees EOF (or a reset) after its buffered data.
+- `ClientThatLeftIsDropped`: a subscriber closes its socket, then updates are pushed. The publisher does not die (no SIGPIPE), and the next client works.
+- `ShutdownDrainsRingUntilClosed` (§6.2.2, §7): ring capacity 16, a subscriber. The test pushes 10 000 updates (retrying `try_push` while full), then calls `close()`. The publisher thread ends by itself (`stop()` then only joins). The client gets all 10 000 in order, then EOF. `received == 10 000`.
+- `StopWithOpenRingReturns` (Q1): no `close()`, so `stop()` returns, and a connected client sees EOF.
+- `PublisherLifecycle`: `stop()` without `start()`; `stop()` twice; the destructor while running; `start()` twice throws; a port in use throws from the constructor.
+
+Added during implementation: `SnapshotTest` rows `NothingPublishedYet`, `CrLfLineEnding`, `EmptyLinesIgnored`; `SubscribeTwiceGivesOneStream` (Q4); `Tcp.SendLineDeliversWholeLine`; `FeedHandlerTest.RateSpacesLinesOut` (50 lines at 1000/s take at least 50 ms: `sleep_for` never returns early, so the lower bound holds on any machine, and no upper bound is checked).
+
+**Two techniques the tests rely on:**
+- **Fences.** A `SNAPSHOT` whose reply follows the expected stream shows that nothing else was sent in between, because the publisher answers on the same thread and in order. A fence is valid only after the publisher has drained the updates it should follow: the tests wait for `received` (`push_and_wait`) or read the last update first. The first version of two tests sent the fence straight after `try_push`, and the publisher answered it before draining. The tests were wrong, not the publisher.
+- **Pacing the producer to a reader.** The shutdown and slow-client tests keep their reading client within 256 lines of the pushes, so its own buffers can never fill, however slowly its thread runs under TSAN. Only the deliberately slow client (a 4 KiB `SO_RCVBUF`, never reads) is cut off. The test client sets `TCP_NODELAY`, so split sends are not held back by Nagle's algorithm (this took one test from 43 ms to 1 ms).
+
+All run under the `debug`, `asan` and `tsan` presets; the new tests also passed 100 repeated runs under debug and 30 under tsan. **Mutation check** (temporary, not committed), and what caught each mutation:
+
+| Mutation | Caught by |
+|---|---|
+| `closed()` read after the drain | **Not caught** (300 runs of `ShutdownDrainsRingUntilClosed`). The race window is a few instructions; catching it needs a hook between the drain and the read. The rule is argued in §6.2.2 and tested at the ring level in M4. |
+| Break on `closed()` without requiring an empty drain | **Not caught, and equivalent:** `closed()` is read before the drain, and `drain_ring()` pops until the ring is empty, so once `closed()` was true one drain gets everything. The `drained == 0` condition matters only for a consumer that drains in bounded batches. It is kept because it is the §6.2.2 rule as written. |
+| Every client gets every update (subscriptions ignored) | `SubscribeGivesImageThenOnlyItsUpdates`, `SeveralClientsAndInstruments` |
+| No image on `SUBSCRIBE` | `SubscribeGivesImageThenOnlyItsUpdates`, `SubscribeTwiceGivesOneStream` |
+| A failed send does not drop the client | `SlowClientDisconnectedOthersKeepReceiving` |
+| Blocking sends (no `MSG_DONTWAIT`, and accepted sockets blocking) | `SlowClientDisconnectedOthersKeepReceiving` (the publisher blocks on the slow client) |
+| No `MSG_NOSIGNAL` | `Tcp.SendLineToClosedPeerReturnsFalseWithoutSigpipe` (the process dies of SIGPIPE) |
+| The unfinished tail of the input is discarded | `CommandsSplitAndJoined` (after it was made deterministic), `TooLongLineDisconnects` |
+| Cache not updated | ten tests, e.g. every `SnapshotTest` row with a known instrument |
+| `stop()` ignores the flag | `StopWithOpenRingReturns`, the lifecycle tests and every test that destroys a running publisher (timeouts) |
+| Too-long input not disconnected | `TooLongLineDisconnects` |
+| Trailing `\r` not stripped | `ParseCommandTest/TrailingCrIgnored`, `/CrOnlyIsEmpty`, `SnapshotTest/CrLfLineEnding` |
+| Empty line answered as bad | `ParseCommandTest/EmptyLine`, `/CrOnlyIsEmpty`, `SnapshotTest/EmptyLinesIgnored` |
+| Crossed flag inverted | every `FormatBboTest` row |
+| V-2 not applied to commands (any non-empty id) | `BadCommandKeepsConnection`, six `ParseCommandTest` rows |
+| Rate sleep removed | `FeedHandlerTest.RateSpacesLinesOut` |
+| `clients` counter not incremented | `SeveralClientsAndInstruments`, `StopWithOpenRingReturns` |
+
+**Implementation notes** (flagged for review):
+- In each loop pass the clients are read before new connections are accepted, so the `pollfd` array still matches `clients_` by index. A client accepted in a pass is first polled in the next one (1 ms later).
+- `slow_clients` counts every client dropped because a send to it failed, which includes a client that has gone away without its EOF having been read yet (`EPIPE`). `ClientThatLeftIsDropped` therefore does not check the counter.
+- `received` is not added to on empty drains (every 1 ms while idle).
+- `send_line` takes a `const Fd&`; `listen_tcp` and `accept_client` use `SOCK_NONBLOCK | SOCK_CLOEXEC` (Linux-specific, §12). Three `reinterpret_cast`s to `sockaddr*` carry a `NOLINT` with the reason (the POSIX API).
+
 ---
 
 ## 7. Clean shutdown sequence
@@ -846,7 +1105,7 @@ sequenceDiagram
   AG->>PQ: close() after the last push
   AG-->>M: thread exits (join)
   PB->>PQ: drain until closed and empty
-  PB->>PB: flush client buffers, close sockets
+  PB->>PB: close client sockets (nothing is buffered)
   PB-->>M: thread exits (join)
   M->>M: print final stats, return 0
 ```
@@ -891,8 +1150,8 @@ sequenceDiagram
   end
   PQ-->>PB: poll tick drains ring
   PB->>PB: cache[EURUSD] = update
-  PB->>CL: append "BBO,seq,EURUSD,..." to buffers of EURUSD subscribers, send()
-  Note over PB,CL: slow client over buffer limit → disconnect (FR-11)
+  PB->>CL: send() "BBO,seq,EURUSD,..." to each EURUSD subscriber
+  Note over PB,CL: send would block or is partial → disconnect (FR-11)
 ```
 
 **Worked example.** Book state for EURUSD before the tick: A 1.0841/1.0846, C 1.0840/1.0844, so the best bid is 1.0841 (A) and the best offer 1.0844 (C). Tick B 1.0842/1.0845 arrives. The new best bid is **1.0842 (B)**; the best offer is unchanged at 1.0844 (C). The best changed, so one `BestQuoteUpdate` is emitted with EURUSD's seq+1.
@@ -920,10 +1179,10 @@ sequenceDiagram
 ## 10. Configuration (CLI)
 ```
 mda_aggregator --sources SRC_A,SRC_B,SRC_C --instruments EURUSD,GBPUSD,USDJPY
-               [--invalid-ratio 0.01] [--seed 42]
+               [--invalid-ratio 0.01] [--seed 42] [--rate 0]
                --listen 9000 [--ingest-capacity 65536] [--publish-capacity 16384]
 ```
-Changed in review (DD-22): `mda_feed_sim` and the `--source ID=host:port` options are removed. Source *i* in `--sources` gets the seed `seed + i`. The publisher options (`--listen`) stay until M7 decides on the publisher (DD-22).
+Changed in review (DD-22): `mda_feed_sim` and the `--source ID=host:port` options are removed. Source *i* in `--sources` gets the seed `seed + i`. The publisher keeps `--listen` (DD-23: TCP on 127.0.0.1). `--rate` is lines per second per source, 0 = unpaced (DD-23 Q7).
 
 ---
 
@@ -947,6 +1206,7 @@ Changed in review (DD-22): `mda_feed_sim` and the `--source ID=host:port` option
 - Linux only (POSIX sockets, `poll`, `sigwait`).
 - Strings in queue elements allocate memory. Fixed-size ids are a later optimisation.
 - No `UNSUBSCRIBE`: a client stops a subscription by disconnecting.
+- A slow client's last line may be cut short: a partial send is followed by the disconnect (DD-23). One `send` per line per subscriber; batching the lines of one drain per client is the throughput upgrade.
 - An exception escaping the aggregator thread (e.g. `std::bad_alloc`) is not caught and ends the process through `std::terminate`: the books may be half-updated, so failing fast is the honest outcome (DD-21, Q8).
 - Conflated subscribers miss intermediate values. They always get the latest one, and they can detect the gap through `seq`.
 - On a price tie, the source named as best depends on arrival order across feed-handler threads (FR-6), so `bid_src`/`offer_src` can differ between runs. The prices never do.
