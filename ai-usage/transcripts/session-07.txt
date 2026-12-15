@@ -1,0 +1,908 @@
+
+❯ <ide_opened_file>The user opened the file
+  <repo>/ai-usage/transcripts/session-06.txt
+  in the IDE. This may or may not be related to the current
+  task.</ide_opened_file>
+
+❯ We're starting session 7 of this assignment. Read CLAUDE.md (and
+  docs/learnings.md, which it imports), then docs/roadmap.md and
+  docs/requirements.md. Check git log --oneline and git tag to confirm M0–M6
+  are done. Check the last entry in ai-usage/prompt-log.md: log this prompt as
+  the next number and continue from there. If any prompt-log entries are
+  uncommitted, include them in the M7 docs(ai-usage) commit. Measure AI time
+  and total time for M7 as CLAUDE.md describes (DD-19).
+
+  Then start M7 (publisher) as described in roadmap §3 and requirements §2.4,
+  §4, §5.2, §6, §6.2.2 and §7. The publisher is the only consumer of the M4
+  publish ring (SpscRing<BestQuoteUpdate>), which the M5 aggregator fills and
+  closes.
+
+  First decision (left open in DD-22): the brief says "External network
+  connectivity ... not required", and in M6 we moved the sources in-process to
+  keep the application small. Before any design, give me the options for how
+  consumers get the aggregated view, for example (a) the TCP publisher as
+  specified (FR-9, FR-11, FR-16: SNAPSHOT and SUBSCRIBE over loopback,
+  slow-client disconnect, an nc demo) or (b) an in-process publisher: a thread
+  that drains the ring into a latest-view cache and offers snapshot(instrument)
+  and subscribe(instrument, callback) or a per-subscriber queue. For each
+  option, say what it costs in code and tests, what it shows in the interview,
+  and what it means for M8's end-to-end test and demo. Give your recommendation
+  and wait for my decision.
+
+  Once I have decided, write the design into docs/requirements.md (as for M4 to
+  M6 in §6.2 to §6.4): the interfaces, which area each class lives in,
+  pseudocode for the publisher loop including draining the ring with the §6.2.2
+  termination rule and shutdown (§7), how a slow consumer is handled without
+  ever slowing the aggregator (NFR-4), and the test cases. Keep it the simplest
+  design that meets the requirements: I want an application that can be
+  reviewed and analysed easily, so offer the simple version first and add
+  machinery only where a requirement needs it. Update or strike through (marked
+  "changed in review") the requirements that the decision changes. Raise any
+  behaviour the requirements leave open as a question with your recommendation.
+  Wait for my approval before writing code.
+
+  Tests (table-driven where it fits, named rows as in M2–M6): SNAPSHOT of a
+  known and an unknown instrument; SUBSCRIBE gives the current image and then
+  only that instrument's updates, in seq order; subscribing before the
+  instrument exists; a bad command (if there is a command parser); a slow
+  consumer; shutdown drains the ring until closed and empty. No sleeps for
+  correctness. Every concurrency test must pass under the tsan preset, and run
+  a mutation check before declaring the tests done.
+
+● I'll start by reading the project docs and checking the history.
+
+  Searched for 1 pattern, read 2 files, ran 2 shell commands (ctrl+o to expand)
+
+● Now the prompt log tail, the latest design decision, and the time log.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Prompts #68–#70 are already committed, so this prompt is #71. Let me look at
+  DD-22 and the existing code the publisher will plug into.
+
+  Listed 1 directory, ran 3 shell commands (ctrl+o to expand)
+
+● M0–M6 are tagged and the tree is clean, so this is prompt #71; M7 starts at
+  22:37:54 UTC. I'm sizing the existing code next to calibrate the estimates.
+  · summary
+
+  Read 1 file (ctrl+o to expand)
+
+● Logging this prompt as #71 before answering.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Context is read and confirmed:
+  - Tags m0–m6 are in place and the tree is clean.
+  - Prompts #68–#70 were already committed, so this prompt is logged as #71.
+  - I'm timing M7 from 22:37:54 UTC, when this session's first prompt arrived.
+
+  How consumers get the aggregated view
+
+  What doesn't change, whichever you pick: the publisher thread is the ring's
+  only consumer. It drains the ring with the §6.2.2 rule (read closed(), then
+  drain, then stop only if it was closed and nothing was drained). It keeps a
+  latest-view cache (instrument → BestQuoteUpdate).
+
+  The aggregator is protected by the M5 design in every option. If the publisher
+  falls behind, the ring fills and the aggregator conflates into its pending
+  queue (NFR-4). So the real question is how a slow consumer is kept from
+  slowing the publisher and the other consumers.
+
+  (a) TCP publisher as specified (FR-9, FR-11, FR-16)
+
+  - Code (~550–700 lines):
+    - a new net area: an RAII Fd, listen and accept, non-blocking sockets,
+      MSG_NOSIGNAL
+    - a command parser in core
+    - a poll loop with per-client input framing, a subscription set and an
+      output buffer (partial writes, EAGAIN, a 1 MiB limit)
+  - Tests (~500 lines): a loopback test client, ephemeral ports, and waiting for
+    OK SUBSCRIBE before pushing into the ring.
+    - The slow-client test is the weak spot. The kernel's socket buffers soak up
+      several MiB before our buffer grows, so the test needs a small limit and
+      a smaller SO_SNDBUF.
+    - The bad-command test exists in this option.
+  - Interview: shows non-blocking I/O, poll, partial writes and protocol design,
+    which are classic material for this role. It is also the largest and most
+    Linux-detailed piece to defend, and it reverses the reasoning you gave for
+    dropping TCP ingest in DD-22.
+  - M8: the end-to-end test must spawn the process, find its port, connect, send
+    SIGINT and waitpid. The demo is nc as in roadmap §4.
+
+  (b) In-process publisher
+
+  The publisher keeps its thread, cache and snapshot(instrument) →
+  std::optional<BestQuoteUpdate> (a copy under a mutex). For subscribe, there
+  are two delivery variants:
+
+  - (b1) Callback on the publisher thread. About 120 lines of code.
+    - A slow callback stalls the publisher and every other subscriber. The
+      aggregator is still safe.
+    - There is no way to tell that a subscriber is "slow" without timing it, so
+      FR-11's cut-off can't be expressed.
+    - Calling subscribe from inside a callback deadlocks.
+  - (b2) A bounded queue per subscriber. About 150–200 lines of code.
+    - subscribe() returns a handle that owns a
+      BoundedMpscQueue<BestQuoteUpdate>. It is pre-loaded with the current
+      image, so the image and the stream come in order.
+    - The publisher hands each update over with push_for(…, 0), which already
+      exists, so it never waits.
+    - If a subscriber's queue is full, the publisher closes it and counts it.
+      That is FR-11's slow-client disconnect, done in-process.
+    - The consumer reads with pop_batch. After shutdown, its queue is closed and
+      drained, so it sees kClosed.
+    - It reuses the M4/M6 queue, so there is no new concurrency code.
+  - Tests (~300 lines), all deterministic:
+    - known and unknown snapshot
+    - image then stream, only the subscribed instrument, in seq order
+    - subscribe before the instrument exists
+    - slow consumer cut off while the others keep receiving
+    - shutdown drain
+
+    None of them need ports, kernel buffers or sleeps. There is no command
+    parser, so the bad-command test goes away.
+  - Interview: shows fan-out, isolating slow consumers, and a clean API
+    boundary. It shows nothing about sockets. "How would you expose it over the
+    network?" becomes a design answer instead: a TCP adapter is just one more
+    subscriber of the same API.
+  - M8:
+    - The end-to-end test can drive Application inside the test process: start,
+      subscribe, stop, compare the final view.
+    - A small process test can run the binary, send SIGINT and expect exit
+      code 0.
+    - The demo would be mda_aggregator … --print EURUSD, which prints BBO,…
+      lines in the §5.2 format to stdout, then the stats and the final view on
+      Ctrl-C.
+  - Requirement changes:
+    - FR-9 is struck through.
+    - FR-11 and FR-16 are reworded as API calls.
+    - §5.2 keeps only the BBO line format.
+    - --listen is removed.
+    - Stats::publication.clients becomes subscriptions plus slow-subscriber
+      cut-offs.
+
+  (c) (b) now, TCP adapter later
+
+  This is (b2) plus a sentence in the design saying where a TCP adapter would
+  plug in (as a subscriber), possibly as an M11 extension. The cost now is the
+  same as (b2).
+
+  Recommendation: (b2)
+
+  - It is consistent with DD-22 and the brief. The brief doesn't require network
+    access, and you dropped TCP ingest for exactly that reason.
+  - It covers every test you listed except the bad command, deterministically
+    and with no socket-buffer tuning.
+  - It meets FR-11's slow-consumer rule directly, reusing the M4/M6 queue.
+  - It is about a third of (a)'s code to review.
+
+  The cost is no socket work to show and no nc demo. If you expect the
+  interview's "new requirement" to be network access, (c) gives you that story
+  without paying for it now.
+
+  Which do you choose: (a), (b1), (b2) or (c)?
+
+❯ but in b1 & b2 how output would be published? Is it going in log for each
+  client? How it would be shown which client is receiving what updates?
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● In (b), a "client" is code running inside the application process, not a
+  connected program, so nothing is published outside the process unless we print
+  it. Who sees the output depends on where the client runs:
+
+  1. In tests, nothing is printed. The test thread is the client. It calls
+  subscribe("EURUSD"), reads its queue and asserts on what it got: the image
+  first, then only EURUSD updates, with seq increasing. That checks "which
+  client receives what" more precisely than any log could.
+
+  2. In the application, we would add demo clients. You'd configure them on the
+  command line, for example:
+  mda_aggregator --sources SRC_A,SRC_B --instruments EURUSD,GBPUSD,USDJPY \
+                 --client alice=EURUSD --client bob=GBPUSD,USDJPY
+  Each --client is a small thread that subscribes and prints one line per
+  update, prefixed with its name, in the §5.2 format:
+  alice BBO,1,EURUSD,1.000412,SRC_A,1.000512,SRC_B,0,1796993406428000000
+  bob   BBO,1,GBPUSD,1.250901,SRC_B,1.251003,SRC_A,0,1796993406428003000
+  alice BBO,2,EURUSD,1.000655,SRC_B,1.000512,SRC_B,0,1796993406428010000
+  ...
+  bob   cut off: slow subscriber
+  === final view (snapshot) ===
+  EURUSD BBO,812,...
+  === stats ===
+  - Each line is written whole under one shared mutex, so lines from different
+    clients never mix within a line.
+  - grep '^alice' shows exactly what alice received.
+  - At shutdown, main prints the final view through snapshot() for each
+    instrument, then the stats.
+  - The alternative is one file per client (alice.log, bob.log). That makes it
+    easier to read one client, but the demo is less visible.
+
+  One problem to know about. Since DD-22 the sources run as fast as the queue
+  takes their lines, so there are hundreds of thousands of quotes a second. A
+  client that prints to a terminal can't keep up. Its queue fills within
+  milliseconds and it gets cut off as a slow subscriber. That shows FR-11
+  working, but it makes a poor demo. There are two fixes:
+  - A rate per source (--rate N): one sleep per line. This is the simple
+    replacement for the Pacer from #64, which we dropped. I'd recommend this
+    one.
+  - A small --max-lines: the run is short and finite, but stopping with Ctrl-C
+    shows less.
+
+  I'd raise this as an open question in the design rather than decide it now.
+
+  Compared with (a): with TCP, each nc window is one client, so you can see at a
+  glance who receives what with no printing code. That's (a)'s real advantage
+  for a demo. With (b), the demo clients and their --client options are extra
+  code to write in M8: roughly one small class and the CLI parsing.
+
+  I still recommend (b2), with demo clients printing to stdout, plus a rate
+  option to raise in the design. Which do you choose: (a), (b1), (b2) or (c)?
+
+❯ How TCP solution can be written in simplest way?
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Here is the TCP publisher with everything optional removed. The biggest cut is
+  the output buffer for each client.
+
+  Main simplification: no output buffer per client. The spec says each client
+  gets an output buffer with a 1 MiB limit (FR-11). Instead, each update line
+  goes out with a single non-blocking send(fd, line, MSG_DONTWAIT |
+  MSG_NOSIGNAL):
+  - If it is fully sent, there is nothing more to do.
+  - If it would block or is only partly sent, the client is slow, so we
+    disconnect it.
+
+  The kernel's socket send buffer (a few hundred KiB) becomes the slow-client
+  limit. That removes the buffer, the partial-write bookkeeping and the POLLOUT
+  handling. The cost is that FR-11's "1 MiB" wording changes to "when the
+  socket's send buffer is full".
+
+  What's left (one thread, everything owned by it, so no locks):
+  net/   Fd            RAII close(), move-only                               ~25
+  lines
+         listen_tcp(port) -> Fd   loopback, non-blocking; port 0 = any free  ~30
+  lines
+  core/  parse_command(line) -> {Snapshot|Subscribe|Bad, instrument}  pure  ~25
+  lines
+  engine/Publisher     clients: vector<{Fd, string inbuf, set<string> subs}>
+                       cache:   unordered_map<instrument, BestQuoteUpdate>
+  ~180 lines
+  run():
+    loop:
+      poll(listen fd + client fds, 1 ms)
+      if listen readable: accept, add client, stats.clients++
+      for each readable client:
+        recv into inbuf. On 0 or error: drop the client.
+        for each complete line (if a line passes 64 bytes: ERR, then drop):
+          SNAPSHOT i  -> send(cached BBO line) or "ERR unknown i"
+          SUBSCRIBE i -> send "OK SUBSCRIBE i", then the cached image if any.
+  Add i to subs.
+          otherwise   -> "ERR bad command"
+      c = ring.closed()                        # §6.2.2 rule
+      n = drain the ring: for each update u:
+            cache[u.instrument] = u
+            send its line to every client subscribed to u.instrument (a failed
+  send drops that client)
+      if (c and n == 0) or stop_: break
+    every Fd closes through RAII when the thread ends
+  - The aggregator is never slowed (NFR-4): the publisher never waits on a
+    client, and a stalled publisher only makes the aggregator conflate.
+  - What can't be simplified away: TCP delivers bytes, not lines, so each client
+    needs a small input buffer to put commands back together. The command
+    parser is pure, so it gets a table-driven test like M2.
+
+  Cost compared with (b2):
+
+  ┌──────────────┬────────────┬────────────┐
+  │              │    Code    │   Tests    │
+  ├──────────────┼────────────┼────────────┤
+  │ (b2)         │ ~180 lines │ ~300 lines │
+  ├──────────────┼────────────┼────────────┤
+  │ Simplest TCP │ ~270 lines │ ~350 lines │
+  └──────────────┴────────────┴────────────┘
+
+  The TCP tests also need a small test client (connect, send a line, read a line
+  with a timeout).
+
+  Tests stay deterministic with no sleeps:
+  - The publisher listens on port 0, and the test reads the actual port from
+    port().
+  - Subscriptions: the test waits for OK SUBSCRIBE X before pushing into the
+    ring. At that point the subscription is registered, so ordering is
+    guaranteed.
+  - Slow client: this client never reads. The test pushes updates until the
+    client is cut off, which shows as recv returning 0 and a counter going up.
+    It needs no buffer-size tuning, because a client that never reads must
+    eventually fill the kernel buffer.
+  - Covered: every case you listed, including the bad-command test.
+
+  M8:
+  - End-to-end test: runs Application inside the test process on port 0 and
+    connects to it over TCP, so there's no process spawning or port guessing.
+    One small extra test runs the binary, sends SIGINT and checks for exit
+    code 0.
+  - Demo: two nc windows, each visibly one client, as in roadmap §4. It needs no
+    demo-client code and no --client options, which (b) would have needed.
+  - Unpaced sources: they still mean a slow nc gets cut off. This is milder than
+    in (b), though: the publisher thread sends at socket speed, and conflation
+    upstream thins the stream. We can raise it in the design.
+
+  My view now: this lean version is only about 90 lines more than (b2). It keeps
+  the spec, the bad-command test and the nc demo, and it saves the demo-client
+  code that (b) would need in M8. So I now recommend this simplest TCP version
+  over (b2), as long as you accept the FR-11 wording change: the kernel's send
+  buffer is the limit, not 1 MiB.
+
+  Which do you choose: the simplest TCP version, the full spec version of (a),
+  or (b2)?
+
+❯ Go with the simplest TCP version, write the design
+
+● Logging #74, then reading the engine headers so the design matches their
+  style.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● The id rule (V-2) is not exported yet. The command parser would need a small
+  is_valid_id(), so I'll make that an open question. Writing §6.5 now.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● One fix to the pseudocode: clients must see EOF when the thread ends, not only
+  when the destructor runs. Then I'll apply the §6.5.4 changes.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Now DD-23 and the response summary for #74.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I've written the design as section 6.5 of docs/requirements.md and haven't
+  written any code yet.
+
+  Main simplification: no output buffer per client. Each line goes out with one
+  non-blocking send. If the send would block or only part of the line goes, the
+  client is disconnected at once. So the socket's send buffer, not a 1 MiB
+  buffer of ours, decides when a client is too slow.
+
+  Classes and areas:
+
+  ┌────────┬────────────────────────────────────────────────────────────────┐
+  │  Area  │                          What's in it                          │
+  ├────────┼────────────────────────────────────────────────────────────────┤
+  │        │ parse_command and format_bbo: plain functions, text in and     │
+  │ core   │ text out. is_valid_id becomes public so commands check ids     │
+  │        │ with the same rule as the feed (V-2).                          │
+  ├────────┼────────────────────────────────────────────────────────────────┤
+  │ net    │ Fd, which closes its descriptor automatically. Small helpers   │
+  │ (new)  │ to listen on 127.0.0.1, accept a client, read the bound port,  │
+  │        │ and send one line. Nothing about quotes.                       │
+  ├────────┼────────────────────────────────────────────────────────────────┤
+  │        │ Publisher: one thread and one poll loop. It owns the listening │
+  │ engine │  socket, the clients (each with an input buffer and a set of   │
+  │        │ subscriptions) and the latest-view cache (instrument → its     │
+  │        │ last BBO line).                                                │
+  └────────┴────────────────────────────────────────────────────────────────┘
+
+  The loop (pseudocode in §6.5.3):
+  1. Accept new clients and read their commands.
+  2. Read the stop flag, then closed(), then drain the ring.
+  3. End when the ring was closed and that drain came back empty (the §6.2.2
+     rule). Otherwise end only if stop() was called and the ring was never
+     closed.
+
+  In the normal shutdown order (§7), close() always comes before stop(), so
+  nothing is lost. The aggregator is never slowed (NFR-4): the publisher never
+  waits on a client. If the publisher itself fell behind, the aggregator would
+  merge updates per instrument, which it already does.
+
+  Requirement changes already applied, because they follow from your decision:
+  - FR-9: the publisher listens on 127.0.0.1 only.
+  - FR-11: a slow client is now one whose send would block or is partial.
+  - FR-13 and Stats gain a slow-client count. Stats also gets received: after
+    shutdown it must equal the aggregator's published, so M8 can check nothing
+    was lost.
+  - Also updated to match: §4, the §7 and §8 diagrams, §10, §12 and the roadmap.
+
+  The §5.2 protocol details wait for your answers below. I recorded the decision
+  as DD-23 and added one learning. Prompts #71–#74 are logged; nothing is
+  committed.
+
+  Questions in §6.5.5, each with my recommendation:
+
+  ┌─────┬───────────────────┬───────────────────────────────────────────────┐
+  │  #  │     Question      │               My recommendation               │
+  ├─────┼───────────────────┼───────────────────────────────────────────────┤
+  │     │                   │ It sets a flag that ends the loop only if the │
+  │ Q1  │ How stop() ends   │  ring was never closed. That way stop() and   │
+  │     │ the thread        │ the destructor can't hang in a test with no   │
+  │     │                   │ aggregator.                                   │
+  ├─────┼───────────────────┼───────────────────────────────────────────────┤
+  │     │                   │ Strip a trailing \r, ignore empty lines (nc   │
+  │ Q2  │ Unusual input     │ sends them when you press Enter twice), and   │
+  │     │ lines             │ disconnect a client that sends over 64 bytes  │
+  │     │                   │ with no newline.                              │
+  ├─────┼───────────────────┼───────────────────────────────────────────────┤
+  │ Q3  │ Instrument ids in │ Use the V-2 rule. Commands are case-sensitive │
+  │     │  commands         │  with exactly one space.                      │
+  ├─────┼───────────────────┼───────────────────────────────────────────────┤
+  │     │ SUBSCRIBE twice   │ Harmless: OK and the image again, but still   │
+  │ Q4  │ to the same       │ only one stream.                              │
+  │     │ instrument        │                                               │
+  ├─────┼───────────────────┼───────────────────────────────────────────────┤
+  │ Q5  │ What the cache    │ The formatted line, formatted once and sent   │
+  │     │ holds             │ to every subscriber.                          │
+  ├─────┼───────────────────┼───────────────────────────────────────────────┤
+  │     │ Finding an        │                                               │
+  │ Q6  │ instrument's      │ Scan the clients, with no index.              │
+  │     │ subscribers       │                                               │
+  ├─────┼───────────────────┼───────────────────────────────────────────────┤
+  │     │ The nc demo with  │ Defer to M8. A terminal-bound nc will         │
+  │ Q7  │ unpaced sources   │ probably be cut off as slow; a per-source     │
+  │     │                   │ rate would fix that.                          │
+  └─────┴───────────────────┴───────────────────────────────────────────────┘
+
+  Tests (§6.5.6), all on loopback port 0 with no sleeps:
+  - Ordering: comes from the protocol. The test waits for OK SUBSCRIBE before
+    pushing, and waits for the received count to catch up before a SNAPSHOT.
+  - Tables: the command parser and BBO formatting.
+  - net: port 0, a port already in use, Fd closing and moving, and no SIGPIPE
+    when sending to a closed peer.
+  - Publisher:
+    - snapshot of a known and an unknown instrument
+    - image and then only that instrument's updates, in seq order
+    - subscribing before the instrument exists
+    - several clients and instruments
+    - a bad command, with the connection staying open
+    - a slow client cut off while a fast one misses nothing
+    - shutdown draining the ring until it is closed and empty
+    - start/stop/destructor cases
+  - Mutation check: ten mutations are planned.
+
+  Two weak spots, flagged in the design:
+  - The test of a command split across two sends can pass without proving
+    anything: the kernel may join the halves before the publisher reads them.
+  - The mutation that reads closed() after draining is a race, so it may only
+    show up on repeated runs.
+
+  Do you approve the design and the Q1–Q7 recommendations, so I can start
+  writing the code?
+
+❯ what BBO stands for?
+  ⎿  1 skill available
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● BBO stands for best bid and offer: the highest price a buyer is bidding and
+  the lowest price a seller is offering for an instrument, at one moment.
+
+  In this project, a BBO line is the aggregated best across all sources (§5.2):
+  BBO,<seq>,EURUSD,<best bid>,<bid source>,<best offer>,<offer
+  source>,<crossed>,<ts_ns>
+  crossed=1 means the best bid from one source is above the best offer from
+  another.
+
+  The same idea exists in real markets as the NBBO, the national best bid and
+  offer, taken across all US exchanges. This aggregator produces that kind of
+  view over its simulated sources.
+
+  The §6.5 publisher design and the Q1–Q7 recommendations are still waiting for
+  your approval before I write code.
+
+❯ Approve the design, go ahead and implement M7. Lets add the sleep to control
+  the rate in feedhandlers so nc clients can survive.
+
+● Logging #76, then reading the files I'll change.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Starting with core: the public id rule and the protocol functions.
+
+  Ran 1 shell command (ctrl+o to expand)
+● Now the net area: Fd and the TCP helpers.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now Stats and the Publisher.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the rate in the feed handler.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now CMake and the tests. First let me look at the house style for table tests.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Writing CMake changes, the protocol and net tests, and the test client helper.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now the publisher tests.
+
+● Write(tests/unit/engine/publisher_test.cpp)
+  ⎿  Wrote 407 lines to tests/unit/engine/publisher_test.cpp
+       1 #include "mda/core/protocol.hpp"
+       2 #include "mda/core/quote.hpp"
+       3 #include "mda/core/stats.hpp"
+       4 #include "mda/engine/publisher.hpp"
+       5 #include "mda/queue/spsc_ring.hpp"
+       6
+       7 #include <atomic>
+       8 #include <cstddef>
+       9 #include <cstdint>
+      10 #include <memory>
+     … +397 lines (ctrl+o to expand)
+
+● Adding the rate test to the feed-handler tests, then building.
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● All 309 pass under debug. Let me check how long the slow-client and shutdown
+  tests take, then run asan, tsan and Clang.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● CommandsSplitAndJoined is slow (43 ms) because Nagle's algorithm delays the
+  second send until the first is acknowledged. I'll set TCP_NODELAY on the test
+  client so the two halves can arrive as separate segments, as the test intends.
+  · summary
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+● Formatting is clean. Now clang-tidy on the changed and new files.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Production sources are clean of warnings, and the remaining test warnings come
+  from the many EXPECT_EQ(read_line…) macros. I'm moving those reads into a
+  helper that returns AssertionResult. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'll rewrite the test file with a reads(client, {…}) helper and a separate
+  helper for the slow-client push loop.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now rewriting the test bodies from line 174 to 398 to use the helpers.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Two of my test bugs are behind this: the SNAPSHOT fence went out before the
+  publisher drained its updates. I'm switching both tests to push_and_wait and
+  moving the push loops into helpers to stay under the complexity limit.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The script stopped before writing anything, because clang-format had reflowed
+  that loop. Let me look at the current text.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● That test is already correct: it reads EURUSD 3 before the fence, and GBPUSD 2
+  was pushed before EURUSD 3, so it has been drained by then. I'll drop that
+  replacement and re-run the rest.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Tidy is clean and the tests pass. Now repeated runs of the publisher tests
+  under debug and tsan, then the full presets again.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Debug, asan, tsan and Clang all pass with 309 tests each, and the lint checks
+  are clean. Next I'm running the mutation check, applying each mutation
+  temporarily and then restoring it. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The mutation run is still going in the background, so I'm leaving the sources
+  alone until it restores them. So far the "read closed() after the drain"
+  mutation went uncaught, and I'll make the split-input test deterministic next.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The "stop flag ignored" mutation makes every test's destructor hang until the
+  30 s timeout, so it will take several minutes. I'll wait for the run to
+  finish.
+● Monitor(mutation run results)
+  ⎿  Monitor started · task bigfrtpab · timeout 30m
+
+● While it runs I'll update the docs, which the mutation script doesn't touch:
+  §6.5 marked as decided in review, the §5.2 protocol details from Q2–Q4, and
+  the feed-handler rate in §6.4.
+
+  Read 1 file, ran 3 shell commands (ctrl+o to expand)
+
+● The docs are updated. I'm waiting for the mutation run to finish before I
+  touch the sources again: the "stop flag ignored" mutation runs every publisher
+  test into its 30 s timeout.
+
+● Monitor event: "mutation run results"
+  ## stop() flag ignored: Publisher.SubscribeGivesImageThenOnlyItsUpdates,
+  Publisher.SubscribeBeforeInstrumentExists,
+  Publisher.SubscribeTwiceGivesOneStream,
+  Publisher.SeveralClientsAndInstruments, Publisher.BadCommandKeepsConnection,
+  Publisher.CommandsSplitAndJoined, Publisher.TooLongLineDisconnects,
+  Publisher.ClientThatLeftIsDropped,
+  Publisher.SlowClientDisconnectedOthersKeepReceiving,
+  Publisher.StopWithOpenRingReturns, PublisherLifecycle.StopTwice,
+  PublisherLifecycle.DestructorWhileRunningJoins...(truncated)
+
+● The "stop flag ignored" mutation was caught by every test that stops a running
+  publisher, as expected: each one hit its timeout. The run continues with the
+  remaining mutations.
+
+● Monitor event: "mutation run results"
+  ## too-long input not disconnected: Publisher.TooLongLineDisconnects
+
+● Caught, by TooLongLineDisconnects. Waiting for the rest.
+
+● Monitor event: "mutation run results"
+  ## trailing CR not stripped:
+  Table/ParseCommandTest.ParsesLine/TrailingCrIgnored,
+  Table/ParseCommandTest.ParsesLine/CrOnlyIsEmpty,
+  Table/SnapshotTest.Replies/CrLfLineEnding
+
+● Caught by the parser table and by the CRLF snapshot row.
+
+● Monitor event: "mutation run results"
+  ## empty line answered as bad: Table/ParseCommandTest.ParsesLine/EmptyLine,
+  Table/ParseCommandTest.ParsesLine/CrOnlyIsEmpty,
+  Table/SnapshotTest.Replies/EmptyLinesIgnored
+
+● Caught by the parser table rows and by the EmptyLinesIgnored snapshot row.
+
+● Monitor event: "mutation run results"
+  ## crossed flag inverted: Table/FormatBboTest.WritesLine/Plain,
+  Table/FormatBboTest.WritesLine/Crossed,
+  Table/FormatBboTest.WritesLine/WholeNumberPrices,
+  Table/FormatBboTest.WritesLine/LargeSeqAndTimestamp
+
+● Caught by all four FormatBboTest rows.
+
+● Monitor event: "mutation run results"
+  ## id rule not applied to commands: Publisher.BadCommandKeepsConnection,
+  Table/ParseCommandTest.ParsesLine/TwoCrsIsBad,
+  Table/ParseCommandTest.ParsesLine/TwoSpaces,
+  Table/ParseCommandTest.ParsesLine/TrailingSpace,
+  Table/ParseCommandTest.ParsesLine/ExtraWord,
+  Table/ParseCommandTest.ParsesLine/BadIdCharacter,
+  Table/ParseCommandTest.ParsesLine/IdTooLong
+
+● Caught by BadCommandKeepsConnection and six parser-table rows.
+
+● Monitor event: "mutation run results"
+  ## rate sleep removed: FeedHandlerTest.RateSpacesLinesOut
+
+● Caught by RateSpacesLinesOut. One mutation left: the clients counter.
+
+● Monitor event: "mutation run results"
+  ## clients counter not incremented: Publisher.SeveralClientsAndInstruments,
+  Publisher.StopWithOpenRingReturns
+
+● That was the last mutation. Let me check that the script has finished and
+  restored every source file.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Background command "Run the mutation check" completed (exit code 0)
+
+● The run has finished. Before changing anything, I'll confirm the sources are
+  back to their original state.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Everything is restored, so I'm stopping the monitor and making the
+  split-command test deterministic before re-running the three open mutations,
+  with repeated runs. · summary
+
+● Stop Task
+  ⎿  F=<session-tasks>/bb81m1p19.output; tail -n 0 -f $F |
+     grep --line-buffered… · stopped
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● The mutation caught by CommandsSplitAndJoined is now dead, and the surviving
+  "break on closed() without an empty drain" mutant looks equivalent, since
+  closed() is read before the drain. I'm running the race mutation with repeated
+  runs next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The race mutation survived 300 runs because the window is too narrow to hit
+  without a hook, so I've restored the source. Next I'm running final checks on
+  the changed test file and then all presets. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All four sanitizer and Clang builds pass the 309 tests, with formatting and
+  tidy clean, and the new tests held up over 30 tsan runs. Next I'm updating the
+  §6.5.6 results, DD-23, the review log and learnings, starting with a check of
+  whether the README mentions the publisher. · summary
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+● Before stating "100 repeated runs", I'll re-run them on the final test code,
+  since the split test changed after the earlier run.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Confirmed: 100 of 100 runs pass. Now DD-23, the review log, learnings and the
+  prompt log.
+
+  Ran 1 shell command (ctrl+o to expand)
+● Now the M7 review-log section and the #76 response summary.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● One last consistency fix: the §6.5.3 pseudocode still accepts new clients
+  before reading the existing ones, but the code does the opposite.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● M7 is implemented and passes every check. Nothing is committed yet.
+
+  Publisher: one thread with one poll loop on 127.0.0.1, as designed in §6.5.
+  - Each loop pass: it reads client commands, accepts new clients, then drains
+    the ring.
+  - Shutdown: it drains with the §6.2.2 rule (read closed(), then drain) and
+    ends by itself once the ring is closed and that drain comes back empty.
+    stop() can also end it while the ring is still open, so tests and error
+    paths can't hang.
+  - Slow clients: there are no output buffers. A client that can't take a whole
+    line at once is disconnected, so the publisher never waits on anyone.
+
+  Rate, as you asked: a new FeedConfig::lines_per_second setting makes each feed
+  handler sleep 1 s / rate after each line; 0 keeps the current unpaced
+  behaviour. It'll be exposed as --rate when M8 wires up the command line.
+
+  Checks:
+  - debug, asan, tsan and Clang all build with no warnings and pass 309 tests.
+  - The new tests passed 100 repeated runs under debug and 30 under tsan, with
+    no sleeps for correctness.
+  - clang-format and clang-tidy are clean.
+
+  Mutation check: 15 of 17 mutations were caught. The two that survived:
+  - Reading closed() after the drain wasn't caught in 300 runs. It's a race with
+    a window of a few instructions, which the design predicted. The code
+    follows the rule, and the rule was tested on the ring itself in M4.
+  - Stopping on closed() even when the drain wasn't empty can't be caught
+    because it changes nothing. closed() is read before a drain that always
+    empties the ring, so the "drained nothing" condition is redundant here. I
+    kept it because it's the §6.2.2 rule as written.
+
+  Test problems found and fixed during the work:
+  - Two of my tests were wrong, not the publisher. They sent a checking SNAPSHOT
+    before the publisher had processed the updates it was meant to come after.
+    They now wait until those updates are processed.
+  - As the design warned, the test for a command split across two reads didn't
+    catch a dropped partial line, because the kernel delivered both halves
+    together. I rewrote it so the split is guaranteed, and it now catches that
+    bug.
+
+  Things to look at in review:
+  - The slow-client counter also counts a client that disconnected, when the
+    publisher only notices through a failed send.
+  - A disconnected slow client's last line may be cut short.
+  - With a rate set, a stop request can take up to one sleep (1 s / rate) to be
+    seen.
+  - Nobody has tried it with a real nc yet. The application gets wired up in M8.
+
+  Docs are updated: requirements §6.5 is marked decided (with results, notes,
+  §5.2, §6.4.3 and §10), DD-23, the M7 review log, five new learnings, the
+  README, and prompts #71–#76.
+
+  Proposed commits, each built and tested on its own as in M6:
+  1. docs: the publisher design (§6.5 and the requirement and roadmap changes)
+  2. feat(core): is_valid_id and the protocol functions
+  3. feat(net): Fd and the TCP helpers
+  4. feat(engine): the publisher and its stats counters
+  5. feat(engine): the feed-handler rate
+  6. test: the new tests
+  7. docs: learnings, README and time log, with AI time and total time measured
+     from the session file
+  8. docs(ai-usage): record M7
+
+  Should I commit M7 as these eight commits on main? I won't tag or push.
+
+❯ <ide_opened_file>The user opened the file
+  <repo>/docs/requirements.md in the IDE.
+  This may or may not be related to the current task.</ide_opened_file>
+
+❯ yes commit M7
+
+● Logging #77, then measuring M7's time from the session file before committing.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Session time so far is about 34 minutes of AI work, with 15 h 31 min of total
+  wall clock including a roughly 12 h 54 min overnight break. I'll log the full
+  figure as DD-19 asks and note the figure without the overnight gap beside it.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now the commits. Two of them need an intermediate version of
+  src/CMakeLists.txt and tests/CMakeLists.txt, so I'll stage those versions
+  directly in the index.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Six commits are in. Now I'll check that each code commit builds and passes the
+  tests on its own, in a temporary worktree, reusing the downloaded GoogleTest.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Every commit builds cleanly and passes its tests, rising from 253 to 309 tests
+  at the test commit. Next I'll record this turn's actual elapsed time in the
+  AI-time figure before committing the time log. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now I'll fill in #77's response with the commit hashes and make the AI-usage
+  commit.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● M7 is committed on main as eight commits. Nothing is tagged or pushed.
+
+  ┌─────────────────────┬───────────────────────────────────────────────────┐
+  │       Commit        │                      Content                      │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ 623ba7b docs        │ Publisher design (requirements §6.5) and the      │
+  │                     │ requirement changes                               │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ 0f64206 feat(core)  │ parse_command, format_bbo, public is_valid_id     │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ e077ccc feat(net)   │ Fd and the TCP helpers (mda_net)                  │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ b1d3c2d             │ Publisher and its two new stats counters          │
+  │ feat(engine)        │                                                   │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ b5f987a             │ Per-source rate (lines_per_second)                │
+  │ feat(engine)        │                                                   │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ 160a5e1 test        │ Protocol, TCP, publisher and rate tests           │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ b613e40 docs        │ Learnings, README, time log                       │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ 6350c32             │ Prompts #71–#77, DD-23, M7 review log             │
+  │ docs(ai-usage)      │                                                   │
+  └─────────────────────┴───────────────────────────────────────────────────┘
+
+  I built and tested each code commit on its own in a temporary worktree. All
+  built without warnings and passed: 253 tests before the test commit, 309 after
+  it. No personal data turned up in the committed docs.
+
+  Time for M7 (in docs/time-log.md):
+  - AI time: about 37 min. Options and design took 6.5 min, implementation 27.7
+    min and the commit about 2 min.
+  - Total: 15 h 31 min of wall clock, but about 12 h 54 min of that was the
+    overnight break, so about 2 h 37 min without it. DD-19 says breaks count, so
+    I recorded both. The "Total so far" row now shows ~32.8 h of wall clock, or
+    ~20 h without the break. If you'd rather record M7 without the overnight
+    gap, I can change the row.
+
+  Do you want me to tag m7 and push main and the tag?
+
+❯ yes tag m7 and push
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I tagged m7 on 6350c32 and pushed both main and the tag.
+
+  I've logged this prompt as #78 in ai-usage/prompt-log.md, but it isn't
+  committed yet. It goes in with the session-7 transcript, as #68–#70 did after
+  M6.
+
+  When you run /export, save it to ai-usage/transcripts/session-07.txt. Before
+  committing it, I'll check it for personal data and make sure every prompt is
+  in the log.

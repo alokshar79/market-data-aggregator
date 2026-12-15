@@ -593,3 +593,21 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** measured M7 from the session file: AI time about 37 min (options and design 6.5 min, implementation 27.7 min, commit 2 min up to the time-log commit), total 15 h 31 min wall clock (22:37:54 → 14:08:51 UTC next day), of which about 12 h 54 min was an overnight break, so about 2 h 37 min without it. Both are in the time log, since DD-19 counts breaks. Committed M7 as eight commits: the §6.5 design (`623ba7b`), the protocol and `is_valid_id` (`0f64206`), `mda_net` (`e077ccc`), `Publisher` (`b1d3c2d`), the feed-handler rate (`b5f987a`), tests (`160a5e1`), learnings/README/time log (`b613e40`), and this AI-usage record. Each code commit was built and tested on its own in a temporary worktree (253 tests before the test commit, 309 after). No tag and no push.
 **Outcome:** accepted.
+
+### #78 — 2026-12-15 — Tag m7 and push
+> yes tag m7 and push
+
+**AI response:** tagged `m7` on `6350c32` and pushed `main` and the tag. This entry is not committed yet; it goes in with the session-7 transcript.
+**Outcome:** accepted.
+
+### #79 — 2026-12-15 — Transcript exported
+> exported into ai-usage/transcripts/session-07.txt
+
+**AI response:** checked `session-07.txt`. Two home-directory paths (IDE notices) were replaced with `<repo>/`, and one temporary-file path containing the session id with `<session-tasks>/`. No emails, account or organization ids, or user names. Prompts #71–#78 are all present. This prompt came after the export, so only this log records it. Asked whether to commit and push the transcript with entries #78 and #79.
+**Outcome:** accepted (#80).
+
+### #80 — 2026-12-15 — Commit the session-7 transcript and push
+> yes commit the transcript and push
+
+**AI response:** committed `ai-usage/transcripts/session-07.txt` (local paths and a session id replaced, no other personal data) together with prompt-log entries #78 to #80, and pushed `main`. This exchange came after the export, so only this log records it.
+**Outcome:** accepted. This is the last prompt of session 7.
