@@ -830,3 +830,55 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 
 **AI response:** committed `ai-usage/transcripts/session-09b.txt` (one local path replaced, no other personal data) with prompt-log entries #106 and #107, and pushed `main`. This exchange came after the export, so only this log records it.
 **Outcome:** accepted. This is the last prompt of session 9.
+
+### #108 — 2026-12-15 — Start M10 (self-review): review plan first
+> We're starting session 10. Read CLAUDE.md (and docs/learnings.md), then docs/roadmap.md, docs/design.md and docs/requirements.md. Check `git log --oneline` and `git tag` to confirm M0–M9 are done. Check the last entry in ai-usage/prompt-log.md and log this prompt as the next number. Measure AI time and total time for M10 as CLAUDE.md describes (DD-19).
+>
+> Start M10 (self-review) as described in roadmap §3. The brief (assignment-doc/Home_Assessment.pdf, §9–§10) says the interview includes a peer-review exercise: assess changes as if another engineer wrote them, separate blocking from non-blocking issues, and decide whether to approve. Review this codebase the same way.
+>
+> Working style (same as M9):
+> - First, a review plan only: what you will check, which tools you will run, and ALL open questions in one batch, each with your recommendation as the default. Wait for my approval before running anything that changes files.
+> - Then report findings before fixing anything. For each finding give: file:line, what is wrong, a concrete failure scenario, whether it is blocking or non-blocking, and the fix you recommend. Also list the findings you checked and rejected, with the reason.
+> - Fix only what I approve. Every behaviour fix comes with a test that fails without it (show that it fails). No refactoring for taste.
+>
+> Scope:
+> - /code-review at medium effort over the whole codebase, not just a diff.
+> - clang-tidy on every .cpp file. debug, asan and tsan presets, and the Clang build. Repeat the threaded tests under tsan (e.g. --repeat until-fail:20).
+> - A fresh read of the concurrency code: bounded_mpsc_queue.hpp, spsc_ring.hpp, aggregator.cpp, publisher.cpp, feed_handler.cpp, application.cpp, apps/mda_aggregator.cpp. Check memory orders, wake-ups, shutdown paths and what happens when an exception is thrown.
+> - Latency: write NO code to reduce it. Instead, review the end-to-end path and raise every point that would improve latency: the 1 ms publisher poll and the eventfd wake-up (design.md §5, DD-26), the aggregator's 1 ms flush timeout, allocations on the hot path (string ids, BBO formatting), the per-subscriber send and client scan, the mutex on ingest, and anything else you find. For each point give: the cause in the code (file:line), the expected gain, the cost or risk, and whether it needs a measurement first. Document them in a new design.md section, "Latency improvements (not implemented)", linked from §5 and §12. NFR-5 stays unmeasured and is documented as such.
+> - Open items from M9:
+>   - requirements §6 says a lock-free MPSC is a "drop-in". design.md says it is not.
+>   - requirements §11 says the aggregator "wakes on a timer" for expiry. It doesn't today.
+>   - The two unexplained intermittent failures in the M8 mutation runs (requirements §6.6.5).
+>   - The uncaught `closed()`-after-drain race (§6.5.6).
+>
+> Records: the review-log M10 section lists every finding as accepted, rejected or deferred, with reasons. It is interview material, so record the rejections as carefully as the fixes. Record the latency points as a design decision (DD-n) with your recommendation per point. Update docs/learnings.md before the docs(ai-usage) commit.
+>
+> Review focus: I will read the findings as an interviewer would. Flag anything you are unsure about, and don't inflate nits into blockers.
+
+**AI response:** confirmed M0–M9 are tagged (plus `m8.1`) and that #107 was the last entry. Read CLAUDE.md, learnings, roadmap, design.md, the requirements sections the review touches, and the concurrency code. Gave a review plan (checks, tools, order) and 12 open questions with a recommended default each. Changed no file except this log. M10 start: 19:46:19 UTC.
+**Outcome:** accepted with changes (#109).
+
+### #109 — 2026-12-15 — Approve the M10 plan; tsan only 3 runs, medium effort
+> approved, go with all your defaults. do not run tsan 20 times. Just do it 3 times. you have already regress it. I want this phase to be medium effort over all. Like finish it in 15 minutes or so. Its just assignment not the code to release in production.
+
+**AI response:** ran the gates (debug, release, asan, tsan ×3, Clang, clang-format, clang-tidy on every `.cpp`: all clean) and `/code-review medium` over the whole tree (9 findings), and read the concurrency code. One gate failure (release, under `-j12`): `Signals.ExitsZeroAndPrintsStats/SigintUnderLoad`. Reproduced it on unchanged code under CPU load (`Sigint` and `Sigterm` rows too): the signal arrives before any quote is accepted and the test's `accepted != 0` check fails. A test bug, and the likely cause of the unexplained M8 intermittent failures. Reported 15 findings (none blocking) with a recommendation each, 12 latency points, and the verdict "approve with changes". No fixes yet.
+**Outcome:** answered; question in #110.
+
+### #110 — 2026-12-15 — Any blocking issue?
+> Is there any blocking issue you found?
+
+**AI response:** no. Under the agreed definition (incorrect behaviour, data loss, a race or UB, a leak, a broken FR/NFR or CLAUDE.md rule) none of the 15 findings qualifies. Explained the two closest calls: A1 is a flaky test, not a product defect, and L2 (no `TCP_NODELAY`) affects latency but breaks no requirement, because NFR-5 is a goal that is not measured.
+**Outcome:** answered.
+
+### #111 — 2026-12-15 — Write the review summary into docs; no code changes
+> add your analysis as review summary in docs folder. Do not do any code changes now.
+
+**AI response:** wrote `docs/review-summary.md`: the verdict, the severity scale, what was checked, the concurrency read, the 15 findings (4 to fix, 3 to defer, 8 rejected, each with where, what, the failure scenario and the recommended action), the 12 latency points and the open uncertainties. Marked as the review as reported, with no fixes applied. No code changed; nothing committed.
+**Outcome:** accepted (#112).
+
+### #112 — 2026-12-15 — Commit the review summary and prompt log, then push
+> commit the review summary and prompt log, then push.
+
+**AI response:** committed `docs/review-summary.md` (`docs: add the M10 self-review summary`) and prompt-log entries #108 to #112 (`docs(ai-usage): log prompts #108-#112`), then pushed `main`. No tag: M10 is not finished (the fixes A1–A4 are still awaiting a decision).
+**Outcome:** accepted.
