@@ -799,7 +799,7 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 > yes commit the transcript and push
 
 **AI response:** committed `ai-usage/transcripts/session-09.txt` (no personal data found) with prompt-log entries #101 and #102, and pushed `main`. This exchange came after the export, so only this log records it.
-**Outcome:** accepted. This is the last prompt of session 9.
+**Outcome:** accepted.
 
 ### #103 — 2026-12-15 — Prompt for M10
 > give me prompt for M10
@@ -817,4 +817,16 @@ The AI asked four questions with options (recorded word for word in DD-22). The 
 > commit prompt #104 and push
 
 **AI response:** pointed out that #104 was already committed and pushed in `0c85c34` (with #103). Committed this entry and pushed `main`, so no prompt is left uncommitted. The revised M10 prompt from #104 stays valid: it names no uncommitted entry.
+**Outcome:** accepted.
+
+### #106 — 2026-12-15 — Second session-9 transcript exported
+> exported into ai-usage/transcripts/session-09b.txt
+
+**AI response:** checked `session-09b.txt` (856 lines). `/export` writes the whole session, so it repeats `session-09.txt` and adds prompts #101 to #105, all of which are in this log. One home-directory path (an IDE notice) was replaced with `<repo>/`. No emails, account or organization ids, user names, session ids or temporary paths. This prompt came after the export, so only this log records it. Asked whether to commit and push the transcript with this entry.
+**Outcome:** accepted (#107).
+
+### #107 — 2026-12-15 — Commit the second session-9 transcript and push
+> yes commit the transcript and push
+
+**AI response:** committed `ai-usage/transcripts/session-09b.txt` (one local path replaced, no other personal data) with prompt-log entries #106 and #107, and pushed `main`. This exchange came after the export, so only this log records it.
 **Outcome:** accepted. This is the last prompt of session 9.
