@@ -12,19 +12,19 @@ bool id_char(char c) noexcept {
          c == '_' || c == '-';
 }
 
-bool valid_id(std::string_view id) noexcept {
-  if (id.empty() || id.size() > kMaxIdLength) {
-    return false;
-  }
-  return std::all_of(id.begin(), id.end(), id_char);
-}
-
 bool valid_price(double price) noexcept {
   // isfinite first: NaN <= 0 is false, so the comparison alone would let NaN through.
   return std::isfinite(price) && price > 0.0;
 }
 
 } // namespace
+
+bool is_valid_id(std::string_view id) noexcept {
+  if (id.empty() || id.size() > kMaxIdLength) {
+    return false;
+  }
+  return std::all_of(id.begin(), id.end(), id_char);
+}
 
 std::string_view to_string(RejectReason reason) noexcept {
   switch (reason) {
@@ -47,7 +47,7 @@ std::string_view to_string(RejectReason reason) noexcept {
 }
 
 RejectReason validate(const Quote& quote, std::string_view expected_source) noexcept {
-  if (!valid_id(quote.source) || !valid_id(quote.instrument)) {
+  if (!is_valid_id(quote.source) || !is_valid_id(quote.instrument)) {
     return RejectReason::Ids;
   }
   if (quote.source != expected_source) {

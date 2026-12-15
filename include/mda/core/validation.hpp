@@ -25,6 +25,10 @@ std::string_view to_string(RejectReason reason) noexcept;
 /// Longest accepted source or instrument id (V-2).
 inline constexpr std::size_t kMaxIdLength = 32;
 
+/// V-2: an id is 1 to kMaxIdLength characters from [A-Za-z0-9._-]. Used by validate() for the
+/// feed and by parse_command() for client commands (requirements §6.5.1, Q3).
+bool is_valid_id(std::string_view id) noexcept;
+
 /// Applies V-2 to V-6 in that order and returns the first rule broken, or RejectReason::None.
 /// `expected_source` is the source id configured for the connection the quote arrived on (V-3).
 RejectReason validate(const Quote& quote, std::string_view expected_source) noexcept;
